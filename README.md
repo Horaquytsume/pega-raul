@@ -8,6 +8,10 @@ O `web_gateway.py` serve os arquivos de `frontend/` e a API web sob a **mesma or
 
 Não publique o frontend separadamente nem exponha a API interna diretamente; a interface usa as rotas relativas do gateway na mesma origem. O comando padrão do `Dockerfile` inicia o gateway com **um worker**. Sessões e limites de tentativas de login ficam em memória no processo; a implantação deve ter **uma única réplica** também.
 
+## Minerador de feeds
+
+O minerador usa por padrão a fonte HTTPS CC0 definida em `backend/agente_mineracao.py`; feeds operacionais personalizados em `MINER_FEEDS` também precisam ser HTTPS. O esquema HTTP continua disponível na API genérica de feed para testes controlados, sem liberar destinos privados/loopback. Para execução e persistência, use um único processo/worker separado do gateway e `DB_PATH` em armazenamento durável compartilhado no mesmo disco confiável; consulte [SEGURANCA.md](SEGURANCA.md). As alterações e os testes não iniciam serviço nem fazem deploy. O projeto segue bloqueado para produção até revalidação operacional e independente.
+
 ## Configuração de autenticação
 
 Configure estes valores **no gerenciador de variáveis/segredos do host**, não no Git nem em imagens ou logs:
