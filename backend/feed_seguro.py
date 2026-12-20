@@ -11,6 +11,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 import urllib3
+from feed_framing import read_bounded
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.util import Timeout
@@ -266,29 +267,7 @@ def _bounded_fetch(parts, address: str, deadline: float) -> bytes:
     encoding = response.headers.get('Content-Encoding', '').strip().lower()
     if encoding not in ('', 'identity'):
       return b''
-    content_length = response.headers.get('Content-Length')
-    if content_length is not None:
-      if not content_length.isdigit() or int(content_length) > MAX_RESPONSE_BYTES:
-        return b''
-    data = bytearray()
-    while True:
-      remaining = deadline - time.monotonic()
-      if remaining <= 0 or not _set_read_timeout(response, min(READ_TIMEOUT_SECONDS, remaining)):
-        return b''
-      amount = min(8192, MAX_RESPONSE_BYTES + 1 - len(data))
-      read_once = getattr(response, 'read1', None)
-      if callable(read_once):
-        chunk = read_once(amount, decode_content=False)
-      else:
-        chunk = response.read(amount, decode_content=False, cache_content=False)
-      if not chunk:
-        break
-      data.extend(chunk)
-      if len(data) > MAX_RESPONSE_BYTES:
-        return b''
-    if time.monotonic() > deadline:
-      return b''
-    return bytes(data)
+    return read_bounded(response, deadline, MAX_RESPONSE_BYTES, READ_TIMEOUT_SECONDS, _set_read_timeout)
   except Exception:
     return b''
   finally:
