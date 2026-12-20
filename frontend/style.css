@@ -206,3 +206,79 @@ th {
 .pill-ALTO    { background: #431407; color: #fb923c; }
 .pill-MEDIO   { background: #422006; color: #facc15; }
 .pill-BAIXO   { background: #052e16; color: #4ade80; }
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.auth-container {
+  width: min(100% - 32px, 460px);
+  margin: 48px auto;
+}
+
+.auth-card h2 {
+  margin-bottom: 6px;
+}
+
+.auth-card label {
+  color: #cbd5e1;
+  font-size: 0.9rem;
+}
+
+.auth-message {
+  min-height: 1.5em;
+  margin-top: 12px;
+  color: #fca5a5;
+  font-size: 0.9rem;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .brand {
+    gap: 6px;
+  }
+
+  .brand h1 {
+    font-size: 1rem;
+  }
+
+  .badge {
+    font-size: 0.62rem;
+    padding: 2px 6px;
+  }
+
+  .status-api {
+    font-size: 0.75rem;
+    text-align: right;
+  }
+
+  .topbar-actions {
+    gap: 8px;
+  }
+
+  .topbar-actions .btn-secondary {
+    padding: 8px 10px;
+  }
+
+  .auth-container {
+    margin-top: 28px;
+  }
+}
+
+@media (max-width: 640px) {
+  .grid-2,
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
