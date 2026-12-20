@@ -1,5 +1,7 @@
 # Pega Raul — Ecossistema Antifraude
 
+> **Atenção: não publicar em produção.** Revisão inicial detectou ausência de autenticação, exposição de dados de denúncias, renderização insegura de dados no frontend e uploads sem limite. Os agentes não iniciam automaticamente e o serviço gratuito do Render não oferece disco persistente. Corrija e teste esses pontos antes de conectar dados reais ou expor a API. O código abaixo é uma cópia inicial, não uma implantação validada.
+
 Sistema completo para detecção de golpes digitais, leitura de prints com OCR, monitoramento autônomo, alertas proativos, central de denúncias com Boletim de Ocorrência Unificado e extensão de navegador (Manifest V3).
 
 ## Estrutura do Projeto
