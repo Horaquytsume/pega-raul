@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Pega Raul — Proteção Antifraude",
+  "version": "1.0.0",
+  "description": "Analisa URLs em tempo real na API do Pega Raul e alerta sobre sites de risco crítico.",
+  "permissions": ["tabs", "notifications", "storage"],
+  "host_permissions": ["http://localhost:8000/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Pega Raul"
+  }
+}

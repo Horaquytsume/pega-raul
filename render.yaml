@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: pega-raul-api
+    env: docker
+    plan: free
+    envVars:
+      - key: DB_PATH
+        value: /app/data/analisador_links.db
+      - key: DISCORD_WEBHOOK_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
