@@ -2,7 +2,7 @@
 
 ## Situação: não pronto para produção
 
-A autenticação do gateway é uma camada de proteção, não uma aprovação para publicar o sistema. **Não habilite nem implante um serviço público ainda.** Permanecem pendentes, entre outros, a correção/revisão do minerador contra DNS rebinding, uma estratégia comprovada de persistência e backup para o SQLite, configuração e validação do proxy reverso hospedado (incluindo IP de cliente e atributos de cookie), testes no ambiente hospedado e os demais itens da revisão de segurança anterior. O plano gratuito do Render não oferece disco persistente; `DB_PATH=/app/data/analisador_links.db` nesse plano não torna os dados duráveis.
+A autenticação do gateway é uma camada de proteção, não uma aprovação para publicar o sistema. **Não habilite nem implante um serviço público ainda.** Permanecem pendentes, entre outros, a revisão operacional do minerador e sua política de saída de rede, uma estratégia comprovada de persistência e backup para o SQLite, configuração e validação do proxy reverso hospedado (incluindo IP de cliente e atributos de cookie), testes no ambiente hospedado e os demais itens da revisão de segurança anterior. O plano gratuito do Render não oferece disco persistente; `DB_PATH=/app/data/analisador_links.db` nesse plano não torna os dados duráveis.
 
 Antes de uma implantação futura, fechar esses itens, fazer uma revisão independente e executar testes de ponta a ponta no domínio HTTPS e na configuração reais. Não exponha a API direta nem presuma que este arquivo de configuração sozinho torna o serviço implantável.
 
@@ -52,6 +52,6 @@ del senha, confirmacao
 ## Persistência e pendências operacionais
 
 - Render Free não inclui disco persistente. Sem armazenamento durável, banco SQLite pode desaparecer em reinício, redeploy ou substituição da instância. É necessário escolher, configurar e testar armazenamento persistente/backup e recuperação antes de armazenar dados reais.
-- O minerador exige mitigação e validação de DNS rebinding e das demais ameaças de busca de URLs antes de execução em produção.
+- O minerador conecta a um IP público validado sem nova resolução, recusa redirecionamentos e proxies do ambiente, verifica o certificado TLS pelo nome original e limita tamanho e leitura do feed. Testes locais incluem sockets HTTP/TLS simulados; o feed real não foi testado. A resolução DNS usa até quatro threads com espera limitada: resoluções do sistema que travarem podem ocupar todos os slots até o processo reiniciar. O tempo total não é um limite rígido para todas as fases de leitura de cabeçalhos HTTP; aplique política de saída de rede e limites externos antes de produção. Revise e valide a operação real; não trate o minerador como pronto para exposição.
 - Ainda faltam a validação no proxy reverso real, verificação de IP confiável, confirmação de `Secure` cookie por HTTPS no domínio real, limites agregados e testes hospedados de login, logout, sessão, origem, erros e API.
 - Revise também os demais riscos e requisitos operacionais anteriores; não considere esta lista exaustiva nem interprete testes unitários como aprovação para produção.
