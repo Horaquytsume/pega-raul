@@ -114,6 +114,13 @@ def main():
         except argparse.ArgumentTypeError:
             parser.error("valor fora do limite para --interval")
 
+    try:
+        init_db()
+    except Exception:
+        # Do not expose local paths or SQLite exception details.
+        print("[MINERAÇÃO] Falha ao inicializar banco; detalhes omitidos.")
+        return 1
+
     print(f"[PEGA RAUL] Agente de mineração ativo (interval={args.interval}s)")
     while True:
         try:
