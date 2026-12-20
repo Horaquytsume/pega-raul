@@ -9,7 +9,25 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 import agente_alertas  # noqa: E402
 import agente_mineracao  # noqa: E402
+import feed_seguro  # noqa: E402
 from log_sanitizer import redact_log_text  # noqa: E402
+
+
+class _FakeFeedPool:
+    def __init__(self, response=None, error=None):
+        self.response = response
+        self.error = error
+        self.calls = []
+        self.closed = False
+
+    def urlopen(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        if self.error:
+            raise self.error
+        return self.response
+
+    def close(self):
+        self.closed = True
 
 
 class SafeLoggingTests(unittest.TestCase):
@@ -63,15 +81,17 @@ class SafeLoggingTests(unittest.TestCase):
         self.assertIn("2 nova(s) URL(s)", printed)
         self.assertNotIn("detalhes omitidos", printed)
 
-    def test_miner_request_error_is_not_printed(self):
-        secret = "https://feed.example/?token=secret-value"
-        with patch.object(agente_mineracao, "feed_url_publico", return_value=True), \
-             patch.object(agente_mineracao.requests, "get", side_effect=agente_mineracao.requests.RequestException(secret)), \
+    def test_miner_transport_error_is_not_printed(self):
+        secret = "private pinned-transport detail with secret-value"
+        pool = _FakeFeedPool(error=RuntimeError(secret))
+        with patch.object(feed_seguro, "resolve_public_addresses", return_value=["93.184.216.34"]), \
+             patch.object(feed_seguro, "_pinned_pool", return_value=pool), \
              patch("builtins.print") as output:
-            self.assertEqual(agente_mineracao.coletar_urls_feed(secret), [])
+            self.assertEqual(agente_mineracao.coletar_urls_feed("https://feed.example.org/?token=secret-value"), [])
         printed = " ".join(str(call.args[0]) for call in output.call_args_list)
         self.assertNotIn("secret-value", printed)
         self.assertNotIn(secret, printed)
+        self.assertTrue(pool.closed)
 
 
 class FeedBoundaryTests(unittest.TestCase):
@@ -84,13 +104,15 @@ class FeedBoundaryTests(unittest.TestCase):
         self.assertFalse(agente_mineracao.feed_url_publico("https://user:pass@feed.example/list"))
         self.assertFalse(agente_mineracao.feed_url_publico("file:///etc/passwd"))
 
-    def test_request_does_not_follow_redirects(self):
-        public_info = (None, None, None, None, ("93.184.216.34", 443))
-        response = type("Response", (), {"status_code": 302, "text": ""})()
-        with patch.object(agente_mineracao.socket, "getaddrinfo", return_value=[public_info]), \
-             patch.object(agente_mineracao.requests, "get", return_value=response) as get:
-            self.assertEqual(agente_mineracao.coletar_urls_feed("https://feed.example/list"), [])
-        self.assertIs(get.call_args.kwargs["allow_redirects"], False)
+    def test_pinned_transport_rejects_redirects(self):
+        response = type("Response", (), {"status": 302, "headers": {}})()
+        pool = _FakeFeedPool(response=response)
+        with patch.object(feed_seguro, "resolve_public_addresses", return_value=["93.184.216.34"]), \
+             patch.object(feed_seguro, "_pinned_pool", return_value=pool):
+            self.assertEqual(agente_mineracao.coletar_urls_feed("https://feed.example.org/list"), [])
+        self.assertEqual(len(pool.calls), 1)
+        self.assertIs(pool.calls[0][1]["redirect"], False)
+        self.assertIs(pool.calls[0][1]["retries"], False)
 
 
 class FrontendRenderingTests(unittest.TestCase):
