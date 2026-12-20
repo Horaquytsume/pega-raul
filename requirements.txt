@@ -6,3 +6,4 @@ pydantic==2.10.3
 pytesseract==0.3.13
 pillow==11.0.0
 opencv-python-headless==4.10.0.84
+slowapi==0.1.9
