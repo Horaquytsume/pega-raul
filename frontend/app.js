@@ -17,29 +17,57 @@ async function checarSaude() {
   }
 }
 
+function exibirMensagemTabela(tbody, mensagem) {
+  const row = document.createElement("tr");
+  const cell = document.createElement("td");
+  cell.colSpan = 5;
+  cell.className = "muted";
+  cell.textContent = mensagem;
+  row.appendChild(cell);
+  tbody.replaceChildren(row);
+}
+
 async function carregarRanking() {
   const tbody = document.getElementById("tabela-ranking");
   try {
     const resp = await fetch(`${API_BASE}/api/ranking?limit=15`);
+    if (!resp.ok) throw new Error("Ranking indisponível");
     const data = await resp.json();
     if (!data.itens || data.itens.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhuma ameaça registrada ainda.</td></tr>';
+      exibirMensagemTabela(tbody, "Nenhuma ameaça registrada ainda.");
       return;
     }
-    tbody.innerHTML = data.itens
-      .map(
-        (item) => `
-      <tr>
-        <td>${item.origem.toUpperCase()}</td>
-        <td>${item.alvo}</td>
-        <td><strong>${item.score}/100</strong></td>
-        <td><span class="pill pill-${item.nivel_risco}">${item.nivel_risco}</span></td>
-        <td>${item.criado_em || "-"}</td>
-      </tr>`
-      )
-      .join("");
+
+    const fragment = document.createDocumentFragment();
+    const niveisPermitidos = new Set(["CRITICO", "ALTO", "MEDIO", "BAIXO"]);
+    data.itens.forEach((item) => {
+      const row = document.createElement("tr");
+      const origem = String(item.origem ?? "-").toUpperCase();
+      const nivelInformado = String(item.nivel_risco ?? "-");
+      const nivelCss = niveisPermitidos.has(nivelInformado) ? nivelInformado : "";
+      const valores = [origem, item.alvo ?? "-", null, null, item.criado_em ?? "-"];
+
+      valores.forEach((valor, indice) => {
+        const cell = document.createElement("td");
+        if (indice === 2) {
+          const score = document.createElement("strong");
+          score.textContent = `${String(item.score ?? "-")}/100`;
+          cell.appendChild(score);
+        } else if (indice === 3) {
+          const pill = document.createElement("span");
+          pill.className = `pill${nivelCss ? ` pill-${nivelCss}` : ""}`;
+          pill.textContent = nivelInformado;
+          cell.appendChild(pill);
+        } else {
+          cell.textContent = String(valor);
+        }
+        row.appendChild(cell);
+      });
+      fragment.appendChild(row);
+    });
+    tbody.replaceChildren(fragment);
   } catch {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">Erro ao carregar ranking da API.</td></tr>';
+    exibirMensagemTabela(tbody, "Erro ao carregar ranking da API.");
   }
 }
 
@@ -56,11 +84,12 @@ document.getElementById("form-url").addEventListener("submit", async (e) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
+    if (!resp.ok) throw new Error("Análise indisponível");
     const data = await resp.json();
     box.textContent = `Nível: ${data.nivel_risco} (${data.score}/100)\nResumo: ${data.resumo}`;
     carregarRanking();
-  } catch (err) {
-    box.textContent = "Erro ao conectar na API: " + err.message;
+  } catch {
+    box.textContent = "Não foi possível analisar a URL. Tente novamente mais tarde.";
   }
 });
 
@@ -81,11 +110,11 @@ document.getElementById("form-ocr").addEventListener("submit", async (e) => {
       method: "POST",
       body: formData,
     });
-    const data = await resp.json();
     if (!resp.ok) {
-      box.textContent = "Erro: " + (data.detail || "Falha no OCR");
+      box.textContent = "Não foi possível analisar o print. Tente novamente mais tarde.";
       return;
     }
+    const data = await resp.json();
     box.textContent =
       `Nível: ${data.nivel_risco} (${data.score}/100)\n` +
       `Chaves Pix: ${(data.chaves_pix || []).join(", ") || "Nenhuma"}\n` +
@@ -94,8 +123,8 @@ document.getElementById("form-ocr").addEventListener("submit", async (e) => {
       `URLs: ${(data.urls || []).join(", ") || "Nenhuma"}\n` +
       `SHA-256: ${data.hash_sha256}`;
     carregarRanking();
-  } catch (err) {
-    box.textContent = "Erro ao enviar print: " + err.message;
+  } catch {
+    box.textContent = "Erro ao enviar print.";
   }
 });
 
@@ -122,6 +151,7 @@ document.getElementById("form-denuncia").addEventListener("submit", async (e) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (!resp.ok) throw new Error("Denúncia não confirmada");
     const data = await resp.json();
     box.textContent =
       `Denúncia registrada!\n` +
@@ -130,8 +160,8 @@ document.getElementById("form-denuncia").addEventListener("submit", async (e) =>
       `Score de Risco: ${data.score_risco}/100\n` +
       `Hash SHA-256: ${data.hash_evidencia}`;
     carregarRanking();
-  } catch (err) {
-    box.textContent = "Erro ao registrar denúncia: " + err.message;
+  } catch {
+    box.textContent = "Não foi possível confirmar o registro da denúncia. Tente novamente mais tarde.";
   }
 });
 
