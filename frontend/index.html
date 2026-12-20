@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pega Raul — Radar Antifraude</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>PEGA RAUL</h1>
+      <span class="badge">ANTIFRAUDE</span>
+    </div>
+    <div class="status-api" id="api-status">Conectando à API...</div>
+  </header>
+
+  <main class="container">
+    <section class="grid-2">
+      <!-- Card URL -->
+      <article class="card">
+        <h2>1. Analisar Link Suspeito</h2>
+        <p class="muted">Verifique domínios, phishing, encurtadores e termos de golpe em tempo real.</p>
+        <form id="form-url">
+          <input type="text" id="input-url" placeholder="https://exemplo-golpe.xyz/pix-urgente" required />
+          <button type="submit">Analisar URL</button>
+        </form>
+        <div id="resultado-url" class="resultado hidden"></div>
+      </article>
+
+      <!-- Card Print OCR -->
+      <article class="card">
+        <h2>2. Analisar Print do Golpe (OCR)</h2>
+        <p class="muted">Anexe a captura de tela do WhatsApp, banco ou anúncio para extrair Pix, CNPJ, telefone e links.</p>
+        <form id="form-ocr">
+          <input type="file" id="input-print" accept="image/png,image/jpeg,image/webp" required />
+          <button type="submit">Extrair e Analisar Print</button>
+        </form>
+        <div id="resultado-ocr" class="resultado hidden"></div>
+      </article>
+    </section>
+
+    <!-- Central de Denúncias -->
+    <section class="card">
+      <h2>3. Central de Denúncias &amp; Boletim Unificado</h2>
+      <p class="muted">Relate um golpe para correlacionar indicadores (Pix, CNPJ, telefone, link) e gerar dossiê com hash SHA-256.</p>
+      <form id="form-denuncia" class="form-grid">
+        <input type="text" id="den-canal" placeholder="Canal (WhatsApp, Instagram, SMS...)" value="WhatsApp" required />
+        <input type="number" step="0.01" id="den-valor" placeholder="Prejuízo em R$ (opcional)" />
+        <input type="text" id="den-pix" placeholder="Chave Pix do golpista" />
+        <input type="text" id="den-cnpj" placeholder="CNPJ suspeito" />
+        <input type="text" id="den-tel" placeholder="Telefone / WhatsApp do golpista" />
+        <input type="text" id="den-url" placeholder="Link suspeito" />
+        <textarea id="den-desc" rows="3" placeholder="Descreva brevemente como o golpe aconteceu..." required></textarea>
+        <label class="checkbox-row">
+          <input type="checkbox" id="den-lgpd" checked required />
+          Concordo com o compartilhamento anonimizado de indicadores (LGPD).
+        </label>
+        <button type="submit">Registrar Denúncia</button>
+      </form>
+      <div id="resultado-denuncia" class="resultado hidden"></div>
+    </section>
+
+    <!-- Ranking -->
+    <section class="card">
+      <div class="card-header">
+        <h2>4. Ranking Colaborativo de Ameaças</h2>
+        <button id="btn-atualizar-ranking" class="btn-secondary">Atualizar</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Origem</th>
+              <th>Alvo</th>
+              <th>Score</th>
+              <th>Nível</th>
+              <th>Data</th>
+            </tr>
+          </thead>
+          <tbody id="tabela-ranking">
+            <tr><td colspan="5" class="muted">Carregando ranking...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
