@@ -177,9 +177,11 @@ def test_candidate_url_validation_and_output_resource_bounds(monkeypatch, tmp_pa
   assert len(fs.fetch_feed('https://feed.example.org/list', fs.MAX_LIMIT)) == fs.MAX_OUTPUT_URLS
 
 def test_cli_bounds_feed_count_and_sanitized_failure_logs(monkeypatch, capsys):
-  assert miner.executar_rodada(0) == 0
+  with pytest.raises(miner.MinerRunError):
+    miner.executar_rodada(0)
   monkeypatch.setenv('MINER_FEEDS', ','.join(['https://a.example/x'] * (fs.MAX_FEEDS + 1)))
-  assert miner.executar_rodada(1) == 0
+  with pytest.raises(miner.MinerRunError):
+    miner.executar_rodada(1)
   for args in (('--interval', '1'), ('--interval', '999999'), ('--limit', '0'), ('--limit', '101')):
     monkeypatch.setattr(sys, 'argv', ['miner', *args])
     with pytest.raises(SystemExit):
