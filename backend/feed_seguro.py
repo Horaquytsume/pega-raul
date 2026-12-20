@@ -32,6 +32,14 @@ _DNS_SLOTS = threading.BoundedSemaphore(4)
 _DNS_WORKER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dns_worker.py')
 MIN_INTERVAL_SECONDS = 30
 MAX_INTERVAL_SECONDS = 86400
+
+
+class FeedFetchError(Exception):
+  """Feed fetch failed; intentionally contains no source or URL details."""
+
+  def __init__(self):
+    super().__init__("feed indisponível ou inválido")
+
 _BLOCKED_SUFFIXES = ('.localhost', '.local', '.internal', '.lan', '.home', '.test', '.invalid', '.example', '.onion')
 _NUMERIC_LABEL = re.compile('(?:0x[0-9a-f]+|[0-9]+)', re.I)
 
@@ -89,6 +97,19 @@ def _parse_url(value: str):
     return (scheme, wire_host, port, target, host_header)
   except (ValueError, UnicodeError):
     return None
+
+def _parse_offline_candidate(value: str):
+  """Validate a listed URL without resolving it; candidates are not safe fetch targets."""
+  parts = _parse_url(value)
+  if parts is None:
+    return None
+  host = parts[1].rstrip('.').lower()
+  # _parse_url rejects the private-use suffixes in _BLOCKED_SUFFIXES. .arpa is
+  # also reserved, but is intentionally checked here so default feed behavior
+  # remains unchanged.
+  if host == 'arpa' or host.endswith('.arpa'):
+    return None
+  return parts
 
 def _resolver_environment() -> dict[str, str]:
   allowed = ('LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'RES_OPTIONS', 'LOCALDOMAIN', 'HOSTALIASES', 'RESOLV_HOST_CONF')
@@ -252,23 +273,36 @@ def _set_read_timeout(response, seconds: float) -> bool:
   except (AttributeError, OSError, ValueError):
     return False
 
-def _bounded_fetch(parts, address: str, deadline: float) -> bytes:
+def _bounded_fetch(parts, address: str, deadline: float, strict: bool=False) -> bytes:
   scheme, host, port, target, host_header = parts
   pool = response = None
   try:
     pool = _pinned_pool(scheme, host, port, address)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
+      if strict:
+        raise FeedFetchError()
       return b''
     pool.timeout = Timeout(total=remaining, connect=min(CONNECT_TIMEOUT_SECONDS, remaining), read=min(READ_TIMEOUT_SECONDS, remaining))
     response = pool.urlopen('GET', target, headers={'Host': host_header, 'Accept-Encoding': 'identity', 'User-Agent': 'PegaRaulFeed/1.0'}, redirect=False, retries=False, preload_content=False, decode_content=False, release_conn=False, timeout=pool.timeout)
     if response.status != 200:
+      if strict:
+        raise FeedFetchError()
       return b''
     encoding = response.headers.get('Content-Encoding', '').strip().lower()
     if encoding not in ('', 'identity'):
+      if strict:
+        raise FeedFetchError()
       return b''
-    return read_bounded(response, deadline, MAX_RESPONSE_BYTES, READ_TIMEOUT_SECONDS, _set_read_timeout)
+    body = read_bounded(response, deadline, MAX_RESPONSE_BYTES, READ_TIMEOUT_SECONDS, _set_read_timeout)
+    if strict and (not body or time.monotonic() >= deadline):
+      raise FeedFetchError()
+    return body
+  except FeedFetchError:
+    raise
   except Exception:
+    if strict:
+      raise FeedFetchError() from None
     return b''
   finally:
     if response is not None:
@@ -286,27 +320,37 @@ def _bounded_fetch(parts, address: str, deadline: float) -> bytes:
       except Exception:
         pass
 
-def fetch_feed(feed_url: str, limit: int=20) -> list[str]:
-  if not isinstance(limit, int) or isinstance(limit, bool) or (not 1 <= limit <= MAX_LIMIT):
+def fetch_feed(feed_url: str, limit: int=20, *, strict: bool=False, validate_candidates_offline: bool=False) -> list[str]:
+  def failure():
+    if strict:
+      raise FeedFetchError()
     return []
+  if not isinstance(limit, int) or isinstance(limit, bool) or (not 1 <= limit <= MAX_LIMIT):
+    return failure()
+  if not isinstance(validate_candidates_offline, bool):
+    return failure()
   deadline = time.monotonic() + FETCH_TOTAL_SECONDS
   parts = _parse_url(feed_url)
   if parts is None:
-    return []
+    return failure()
   scheme, host, port, _target, _host_header = parts
   addresses = resolve_public_addresses(host, port, deadline)
   if not addresses or time.monotonic() >= deadline:
-    return []
-  body = _bounded_fetch(parts, addresses[0], deadline)
+    return failure()
+  body = _bounded_fetch(parts, addresses[0], deadline, strict=strict)
   if not body:
-    return []
+    return failure()
   lines = body.splitlines()
   if len(lines) > MAX_LINES or any((len(line) > MAX_LINE_BYTES for line in lines)):
-    return []
+    return failure()
   out: list[str] = []
   checked_candidates = 0
   for raw in lines:
-    if time.monotonic() >= deadline or checked_candidates >= MAX_OUTPUT_URLS:
+    if time.monotonic() >= deadline:
+      if strict:
+        raise FeedFetchError()
+      break
+    if checked_candidates >= MAX_OUTPUT_URLS:
       break
     line = raw.strip()
     if not line:
@@ -317,13 +361,15 @@ def fetch_feed(feed_url: str, limit: int=20) -> list[str]:
       candidate = line.decode('utf-8', errors='strict')
     except UnicodeError:
       continue
-    cparts = _parse_url(candidate)
+    cparts = _parse_offline_candidate(candidate) if validate_candidates_offline else _parse_url(candidate)
     if cparts is None:
       continue
     checked_candidates += 1
-    if not resolve_public_addresses(cparts[1], cparts[2], deadline):
+    if not validate_candidates_offline and not resolve_public_addresses(cparts[1], cparts[2], deadline):
       continue
     out.append(candidate)
     if len(out) >= min(limit, MAX_OUTPUT_URLS):
       break
+  if strict and not out:
+    return failure()
   return out
