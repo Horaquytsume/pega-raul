@@ -1,5 +1,6 @@
 """Offline regression tests for safe logs, feed boundaries, and DOM-only rendering."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -96,9 +97,15 @@ class SafeLoggingTests(unittest.TestCase):
 
 class FeedBoundaryTests(unittest.TestCase):
     def test_rejects_private_dns_answer(self):
-        info = (None, None, None, None, ("127.0.0.1", 80))
-        with patch.object(agente_mineracao.socket, "getaddrinfo", return_value=[info]):
-            self.assertFalse(agente_mineracao.feed_url_publico("https://feed.example/list"))
+        with tempfile.TemporaryDirectory() as directory:
+            worker = Path(directory) / "offline_dns_worker.py"
+            worker.write_text(
+                "import sys\nsys.stdin.buffer.read(1024)\n"
+                "sys.stdout.buffer.write(b'{\"addresses\":[\"127.0.0.1\"]}')\n",
+                encoding="utf-8",
+            )
+            with patch.object(feed_seguro, "_DNS_WORKER_PATH", str(worker)):
+                self.assertFalse(agente_mineracao.feed_url_publico("https://feed.example/list"))
 
     def test_rejects_credentials_and_non_http_schemes(self):
         self.assertFalse(agente_mineracao.feed_url_publico("https://user:pass@feed.example/list"))
