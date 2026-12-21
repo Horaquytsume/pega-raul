@@ -143,8 +143,17 @@ async def generic_error_handler(request: Request, exc: Exception):
 
 
 class AnaliseUrlRequest(BaseModel):
-    url: AnyHttpUrl = Field(..., max_length=2048, description="URL suspeita pública HTTP/S")
+    url: AnyHttpUrl = Field(..., description="URL suspeita pública HTTP/S")
     resolver_dns: bool = False
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def bound_url_length(cls, value):
+        # Pydantic's max_length field constraint is incompatible with AnyHttpUrl
+        # in the pinned version; enforce the raw input bound before URL parsing.
+        if isinstance(value, str) and len(value) > 2048:
+            raise ValueError("URL is too long")
+        return value
 
     _validate_url = field_validator("url")(validate_public_http_url)
 
@@ -156,7 +165,7 @@ class DenunciaRequest(BaseModel):
     chave_pix: Optional[str] = Field(default="", max_length=256)
     cnpj: Optional[str] = Field(default="", max_length=32)
     telefone: Optional[str] = Field(default="", max_length=40)
-    url_suspeita: Optional[AnyHttpUrl] = Field(default=None, max_length=2048)
+    url_suspeita: Optional[AnyHttpUrl] = Field(default=None)
     descricao: str = Field(..., min_length=5, max_length=10_000)
     consentimento_lgpd: StrictBool
 
@@ -170,7 +179,11 @@ class DenunciaRequest(BaseModel):
     @field_validator("url_suspeita", mode="before")
     @classmethod
     def blank_url_to_none(cls, value):
-        return None if value == "" else value
+        if value == "":
+            return None
+        if isinstance(value, str) and len(value) > 2048:
+            raise ValueError("URL is too long")
+        return value
 
     _validate_url = field_validator("url_suspeita")(validate_public_http_url)
 
