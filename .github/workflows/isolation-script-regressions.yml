@@ -2,9 +2,12 @@ name: Isolation script regressions
 
 on:
   push:
-    branches: [toqi-fix-isolation-false-positives-20261221]
+    branches:
+      - toqi-fix-isolation-false-positives-20261221
+      - toqi-ci-fail-closed-isolation-20261221
   pull_request:
-    branches: [correcoes-protecao-links-20261221]
+    branches:
+      - correcoes-protecao-links-20261221
 
 permissions:
   contents: read
@@ -12,6 +15,7 @@ permissions:
 jobs:
   offline-verdict-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -20,20 +24,13 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: '3.11'
+          python-version: 3.11
       - name: Check shell syntax
         run: bash -n scripts/verificar_isolamento.sh
       - name: Run offline verdict unit tests
-        run: python -m unittest discover -s tests -p 'test_isolation_verdict.py' -v
-      - name: Run synthetic isolation script
+        run: python -m unittest discover -s tests -p test_isolation_verdict.py -v
+      - name: Run synthetic isolation probes (partial must fail CI)
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
           bash scripts/verificar_isolamento.sh --json
-          status=$?
-          set -e
-          if [[ "$status" -ne 0 && "$status" -ne 3 ]]; then
-            echo "Isolation script reported failure status $status"
-            exit "$status"
-          fi
-          echo "Script completed (0=checks passed, 3=environment/DNS limitation)."
