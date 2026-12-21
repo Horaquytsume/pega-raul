@@ -5,7 +5,6 @@ Correlação de Indicadores (IoCs) e Boletim de Ocorrência Unificado.
 """
 
 import hashlib
-import json
 import uuid
 from datetime import datetime
 from typing import Dict, List
@@ -38,6 +37,10 @@ def calcular_grupo_correlacao(chave_pix: str, cnpj: str, telefone: str, url_susp
 
 
 def registrar_denuncia(dados: Dict) -> Dict:
+    # Fail closed for direct callers too; do not treat missing consent as true.
+    if dados.get("consentimento_lgpd") is not True:
+        raise ValueError("Consentimento LGPD explícito é obrigatório")
+
     init_db()
     protocolo = gerar_protocolo()
     chave_pix = (dados.get("chave_pix") or "").strip()
@@ -48,7 +51,7 @@ def registrar_denuncia(dados: Dict) -> Dict:
     canal_golpe = (dados.get("canal_golpe") or "WhatsApp").strip()
     data_ocorrencia = (dados.get("data_ocorrencia") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
     valor_prejuizo = float(dados.get("valor_prejuizo") or 0.0)
-    consentimento = 1 if dados.get("consentimento_lgpd", True) else 0
+    consentimento = 1  # Explicitly validated above.
 
     hash_evidencia = dados.get("hash_evidencia") or gerar_hash_evidencia(
         f"{protocolo}|{chave_pix}|{cnpj}|{telefone}|{url_suspeita}|{descricao}"
@@ -91,27 +94,9 @@ def registrar_denuncia(dados: Dict) -> Dict:
         ),
     )
 
-    # Retroalimenta tabela central de análises se crítico
-    if score >= 80:
-        alvo = url_suspeita or chave_pix or cnpj or telefone or protocolo
-        indicadores = [
-            f"Denúncia correlacionada no grupo {grupo} ({ocorrencias_previas + 1} relatos)",
-            f"Canal: {canal_golpe}",
-        ]
-        cur.execute(
-            """
-            INSERT INTO analises (origem, alvo, score, nivel_risco, indicadores, resumo)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "denuncia",
-                alvo,
-                score,
-                "CRITICO",
-                json.dumps(indicadores, ensure_ascii=False),
-                f"Múltiplas denúncias vinculadas ao grupo {grupo}. Protocolo: {protocolo}.",
-            ),
-        )
+    # Denúncias são relatos não verificados: não as promova a análises/ranking
+    # sem uma etapa independente de validação. O score permanece apenas como
+    # sinal interno do relato para manter o contrato da API.
 
     conn.commit()
     conn.close()
@@ -134,7 +119,7 @@ def gerar_boletim_unificado(grupo_correlacao: str) -> Dict:
                chave_pix, cnpj, telefone, url_suspeita, descricao,
                hash_evidencia, score_risco, criado_em
         FROM denuncias
-        WHERE grupo_correlacao = ?
+        WHERE grupo_correlacao = ? AND consentimento_lgpd = 1
         ORDER BY criado_em ASC
         """,
         (grupo_correlacao,),
