@@ -17,4 +17,5 @@ RUN mkdir -p /app/data
 ENV DB_PATH=/app/data/analisador_links.db
 EXPOSE 8000
 
-CMD ["uvicorn", "api:app", "--app-dir", "backend", "--host", "0.0.0.0", "--port", "8000"]
+# Railway injects PORT; keep 8000 as the local/default fallback.
+CMD ["sh", "-c", "exec uvicorn api:app --app-dir backend --host 0.0.0.0 --port \"${PORT:-8000}\""]
