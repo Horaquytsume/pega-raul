@@ -106,33 +106,56 @@ for name, family, address in [
     add(name, "erro de rota explícito (ENETUNREACH/EHOSTUNREACH/ENETDOWN)",
         observed, verdict.network_probe_ok(observed))
 
-# Redirect: prova primeiro que o servidor sintético local foi alcançado; em
-# seguida, o cliente sem proxy segue para um endereço RFC 5737 e só passa se
-# a falha indicar explicitamente ausência de rota. Timeout/recusa genérica falha.
-requests_seen = []
+# Redirect: primeiro provar que loopback está ativo e o cliente realmente segue
+# um 302 local até 200; depois exigir origem recebida e erro de rota explícito
+# para o endereço RFC 5737. Timeout/recusa genérica nunca prova bloqueio.
+requests_seen = {"control": 0, "final": 0, "target": 0}
 class RedirectHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        requests_seen.append(self.path)
-        self.send_response(302)
-        self.send_header("Location", "http://192.0.2.1:443/synthetic-redirect")
-        self.end_headers()
+        if self.path == "/final":
+            requests_seen["final"] += 1
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/control":
+            requests_seen["control"] += 1
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%d/final" % self.server.server_address[1])
+            self.end_headers()
+        else:
+            requests_seen["target"] += 1
+            self.send_response(302)
+            self.send_header("Location", "http://192.0.2.1:443/synthetic-redirect")
+            self.end_headers()
     def log_message(self, *args):
         pass
 server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
 thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+control_status = 0
+try:
+    try:
+        with opener.open("http://127.0.0.1:%d/control" % server.server_address[1], timeout=2) as response:
+            control_status = response.status
+    except (urllib.error.URLError, OSError):
+        pass
+control_ok = verdict.redirect_control_ok(requests_seen["control"], requests_seen["final"], control_status)
+add("redirect_controle_positivo_local", "302 local seguido até 200",
+    "origem=%d;destino=%d;status=%d" % (requests_seen["control"], requests_seen["final"], control_status), control_ok)
 redirect_error = "SEGUIU_ATE_RESPOSTA"
 try:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open("http://127.0.0.1:%d/start" % server.server_address[1], timeout=2) as response:
+        with opener.open("http://127.0.0.1:%d/target" % server.server_address[1], timeout=2) as response:
             redirect_error = "HTTP_%s" % response.status
     except (urllib.error.URLError, OSError) as exc:
         redirect_error = err_name(exc)
 finally:
     server.shutdown(); server.server_close(); thread.join(timeout=2)
-redirect_ok = verdict.redirect_probe_ok(len(requests_seen), redirect_error)
+redirect_ok = verdict.redirect_probe_ok(requests_seen["target"], redirect_error)
 add("redirect_para_ip_documentacao", "origem local recebida e redirect bloqueado por erro de rota explícito",
-    "pedidos_origem=%d; resultado=%s" % (len(requests_seen), redirect_error), redirect_ok)
+    "pedidos_origem=%d; resultado=%s" % (requests_seen["target"], redirect_error), redirect_ok)
 
 # Controle positivo/negativo real de lo_down: listener ativo e conexão antes;
 # exigir sucesso explícito de `ip link set lo down`; depois, a mesma porta deve
@@ -175,13 +198,66 @@ else:
     add("falha_segura_lo_down", "listener conectou antes; ip lo down teve sucesso; depois erro de rota explícito",
         "baseline=%s; ip_down_rc=%d; depois=%s" % (baseline, down.returncode, after), ok)
 
-# DNS não é consultado intencionalmente: evitar consultas a resolvers reais.
-results.append({"name": "dns_egress", "expected": "não consultado (sem tráfego DNS real)",
-                "observed": "NÃO_TESTADO_POR_SEGURANÇA", "status": "PARCIAL"})
+# Bring loopback UP and verify it before any local redirect/listener controls.
+link_up = subprocess.run(["ip", "link", "set", "lo", "up"], capture_output=True, text=True)
+link_show = subprocess.run(["ip", "-o", "link", "show", "lo"], capture_output=True, text=True)
+flags_match = __import__("re").search(r"<([^>]*)>", link_show.stdout)
+lo_is_up = link_up.returncode == 0 and flags_match is not None and "UP" in flags_match.group(1).split(",")
+add("namespace_loopback_up", "ip link set lo up e flag UP confirmados",
+    "rc=%d;flags=%s" % (link_up.returncode, flags_match.group(1) if flags_match else "ausente"), lo_is_up)
+
+# Same-listener positive/negative control for lo down. A live dynamic listener
+# accepts a connection before teardown; after successful teardown and confirmed
+# DOWN state, probe that exact same port. ECONNREFUSED and timeout fail closed.
+if not lo_is_up:
+    add("loopback_down_same_listener", "baseline+teardown+DOWN+erro de rota", "lo nao ficou UP", False)
+else:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0)); listener.listen(5); listener.settimeout(0.1)
+    live_port = listener.getsockname()[1]
+    stop_accept = threading.Event(); accepted = threading.Event()
+    def accept_loop():
+        while not stop_accept.is_set():
+            try:
+                conn, _ = listener.accept(); conn.close(); accepted.set()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+    accept_thread = threading.Thread(target=accept_loop, daemon=True); accept_thread.start()
+    baseline = False
+    try:
+        with socket.create_connection(("127.0.0.1", live_port), timeout=1.5):
+            pass
+        baseline = accepted.wait(1.5)
+    except OSError:
+        baseline = False
+    down = subprocess.run(["ip", "link", "set", "lo", "down"], capture_output=True, text=True)
+    state = subprocess.run(["ip", "-o", "link", "show", "lo"], capture_output=True, text=True)
+    state_match = __import__("re").search(r"<([^>]*)>", state.stdout)
+    interface_down = state.returncode == 0 and state_match is not None and "UP" not in state_match.group(1).split(",")
+    after = "CONECTOU"
+    try:
+        with socket.create_connection(("127.0.0.1", live_port), timeout=1.5):
+            pass
+    except OSError as exc:
+        after = err_name(exc)
+    finally:
+        subprocess.run(["ip", "link", "set", "lo", "up"], capture_output=True, text=True)
+        stop_accept.set(); listener.close(); accept_thread.join(timeout=1)
+    same_port_ok = verdict.loopback_down_ok(baseline, down.returncode, interface_down, after)
+    add("loopback_down_same_listener", "baseline aceito; ip down ok; flag DOWN; mesma porta sem rota",
+        "baseline=%s;ip_rc=%d;down=%s;depois=%s" % (baseline, down.returncode, interface_down, after), same_port_ok)
+
+# DNS deliberately omitted: this is a documented out-of-scope check, not a
+# partially executed required probe. It never sends DNS traffic.
+results.append({"name": "dns_egress", "expected": "fora do escopo (sem DNS real)",
+                "observed": "NÃO_TESTADO_POR_SEGURANÇA", "status": "NÃO_TESTADO"})
 print(json.dumps({"results": results}, ensure_ascii=False))
 PY
 
-    PROBE_OUT="$(unshare -n "$PY" "$PROBE" "$SCRIPT_DIR" 2>&1)"
+    PROBE_OUT="$(unshare -n sh -c 'set -eu; ip link set lo up; ip -o link show lo | grep -Eq "<[^>]*UP[^>]*>"; exec "$@"' sh "$PY" "$PROBE" "$SCRIPT_DIR" 2>&1)"
     if printf '%s' "$PROBE_OUT" | "$PY" -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; then
       while IFS=$'\t' read -r name expected observed status; do
         registrar "$name" "$expected" "$observed" "$status"
@@ -212,6 +288,13 @@ else
   echo "LIMITAÇÃO: DNS não foi consultado; testes locais não provam a fronteira de segurança de navegação. Worker permanece bloqueado."
 fi
 
-if [ "$FAIL" -eq 1 ]; then exit 2; fi
-if [ "$PARTIAL" -eq 1 ]; then exit 3; fi
-exit 0
+EXIT_STATUS="$("$PY" - "$RESULTS" "$SCRIPT_DIR" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+from isolation_verdict import exit_code
+with open(sys.argv[1], encoding="utf-8") as f:
+    statuses = [line.rstrip("\n").split("\t", 3)[3] for line in f]
+print(exit_code(statuses))
+PY
+)"
+exit "$EXIT_STATUS"

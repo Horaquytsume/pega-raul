@@ -6,6 +6,7 @@ on:
       - toqi-fix-isolation-false-positives-20261221
       - toqi-ci-fail-closed-isolation-20261221
       - toqi-ci-netns-controls-20261221
+      - zapia-isolation-controls-consolidation-20261221
   pull_request:
     branches:
       - correcoes-protecao-links-20261221
@@ -30,6 +31,17 @@ jobs:
         run: bash -n scripts/verificar_isolamento.sh
       - name: Run offline verdict unit tests
         run: python -m unittest discover -s tests -p test_isolation_verdict.py -v
+      - name: Run consolidated isolation checks (partial is failure)
+        shell: bash
+        run: |
+          set +e
+          sudo bash scripts/verificar_isolamento.sh --json
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            echo "::error::Isolation checks failed or were partial (exit $status); not an approval."
+            exit "$status"
+          fi
       - name: Diagnose namespace permissions and verify privileged creation
         shell: bash
         run: |
