@@ -5,6 +5,7 @@ on:
     branches:
       - toqi-fix-isolation-false-positives-20261221
       - toqi-ci-fail-closed-isolation-20261221
+      - toqi-ci-netns-controls-20261221
   pull_request:
     branches:
       - correcoes-protecao-links-20261221
@@ -29,8 +30,53 @@ jobs:
         run: bash -n scripts/verificar_isolamento.sh
       - name: Run offline verdict unit tests
         run: python -m unittest discover -s tests -p test_isolation_verdict.py -v
-      - name: Run synthetic isolation probes (partial must fail CI)
+      - name: Diagnose namespace permissions and verify privileged creation
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/verificar_isolamento.sh --json
+          if unshare -n true 2>unshare-unprivileged.err; then
+            echo "unprivileged unshare -n succeeded"
+          else
+            status=$?
+            echo "unprivileged unshare -n failed with exit $status (diagnostic):"
+            cat unshare-unprivileged.err
+          fi
+          sudo unshare -n true
+      - name: Run real positive and negative network namespace controls
+        run: python scripts/test_netns_isolation.py
+      - name: Run synthetic isolation probes; only deliberate DNS omission may be partial
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$(mktemp)"
+          trap 'rm -f "$report" unshare-unprivileged.err' EXIT
+          set +e
+          sudo bash scripts/verificar_isolamento.sh --json >"$report"
+          status=$?
+          set -e
+          cat "$report"
+          python - "$report" "$status" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              report = json.load(stream)
+          status = int(sys.argv[2])
+          checks = {item["verificacao"]: item["status"] for item in report["verificacoes"]}
+          required_ok = {
+              "controle_loopback_host", "namespace_rede",
+              "netns_ipv4_doc_192_0_2_1", "netns_ipv4_doc_198_51_100_1",
+              "netns_ipv6_doc_2001_db8_1", "redirect_para_ip_documentacao",
+              "falha_segura_lo_down",
+          }
+          missing = required_ok - checks.keys()
+          failed = sorted(name for name in required_ok if checks.get(name) != "OK")
+          partial = {name for name, result in checks.items() if result == "PARCIAL"}
+          if status != 3:
+              raise SystemExit(f"expected script exit 3 for intentionally untested DNS, got {status}")
+          if missing:
+              raise SystemExit(f"missing required isolation probes: {sorted(missing)}")
+          if failed:
+              raise SystemExit(f"isolation probes not OK: {failed}")
+          if partial != {"dns_egress"}:
+              raise SystemExit(f"unexpected partial checks: {sorted(partial)}")
+          print("PASS: all required namespace probes passed; only DNS was intentionally not tested")
+          PY
