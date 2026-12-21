@@ -1,60 +1,35 @@
 # Pega Raul — Ecossistema Antifraude
 
-> **Atenção: não publicar em produção.** Revisão inicial detectou ausência de autenticação, exposição de dados de denúncias, renderização insegura de dados no frontend e uploads sem limite. Os agentes não iniciam automaticamente e o serviço gratuito do Render não oferece disco persistente. Corrija e teste esses pontos antes de conectar dados reais ou expor a API. O código abaixo é uma cópia inicial, não uma implantação validada.
+Sistema para análise de links, leitura de imagens com OCR, denúncias e uma interface web. **O projeto ainda não está pronto para produção**; veja os bloqueios em [SEGURANCA.md](SEGURANCA.md) antes de disponibilizá-lo na internet.
 
-Sistema completo para detecção de golpes digitais, leitura de prints com OCR, monitoramento autônomo, alertas proativos, central de denúncias com Boletim de Ocorrência Unificado e extensão de navegador (Manifest V3).
+## Arquitetura web atual
 
-## Estrutura do Projeto
+O `web_gateway.py` serve os arquivos de `frontend/` e a API web sob a **mesma origem HTTPS**. A interface autentica em `/auth/login`; as chamadas permitidas passam por `/web/api/...` para a API interna. O navegador recebe apenas um cookie de sessão opaco — nunca recebe a `API_KEY`. O gateway restringe métodos, caminhos e parâmetros encaminhados.
 
-```text
-pega-raul/
-├── backend/
-│   ├── api.py                 # API FastAPI unificada
-│   ├── database.py            # Persistência SQLite (analisador_links.db)
-│   ├── analisador_url.py      # Motor de análise de URLs e phishing
-│   ├── processador_ocr.py     # OCR de prints (Pix, CPF/CNPJ, telefones, URLs)
-│   ├── agente_alertas.py      # Robô de webhooks (Discord, Telegram, Slack)
-│   ├── agente_mineracao.py    # Robô autônomo de coleta de feeds suspeitos
-│   ├── central_denuncias.py   # Denúncias, hash SHA-256, LGPD e B.O. unificado
-│   └── monitor_ranking.py     # Monitor de ranking no terminal
-├── frontend/
-│   ├── index.html             # Interface web dark minimalista
-│   ├── style.css
-│   └── app.js
-├── extensao/                  # Extensão Chrome/Edge (Manifest V3)
-│   ├── manifest.json
-│   ├── background.js
-│   ├── popup.html
-│   └── popup.js
-├── Dockerfile                 # Inclui tesseract-ocr + pacote português (por)
-├── render.yaml                # Deploy automatizado no Render
-├── requirements.txt
-└── .env.example
-```
+Não publique o frontend separadamente nem exponha a API interna diretamente; a interface usa as rotas relativas do gateway na mesma origem. O comando padrão do `Dockerfile` inicia o gateway com **um worker**. Sessões e limites de tentativas de login ficam em memória no processo; a implantação deve ter **uma única réplica** também.
 
-## Como Rodar Localmente
+## Minerador de feeds
 
-```bash
-pip install -r requirements.txt
-cp .env.example .env
+O minerador usa por padrão a fonte HTTPS CC0 definida em `backend/agente_mineracao.py`; feeds operacionais personalizados em `MINER_FEEDS` também precisam ser HTTPS. O esquema HTTP continua disponível na API genérica de feed para testes controlados, sem liberar destinos privados/loopback. Para execução e persistência, use um único processo/worker separado do gateway e `DB_PATH` em armazenamento durável compartilhado no mesmo disco confiável; consulte [SEGURANCA.md](SEGURANCA.md). As alterações e os testes não iniciam serviço nem fazem deploy. O projeto segue bloqueado para produção até revalidação operacional e independente.
 
-# 1. Subir a API
-uvicorn api:app --app-dir backend --host 0.0.0.0 --port 8000 --reload
+## Configuração de autenticação
 
-# 2. Robô de alertas (em outro terminal)
-python3 backend/agente_alertas.py --dry-run --once
+Configure estes valores **no gerenciador de variáveis/segredos do host**, não no Git nem em imagens ou logs:
 
-# 3. Robô de mineração (em outro terminal)
-python3 backend/agente_mineracao.py --once
+- `APP_ORIGIN`: origem pública exata, por exemplo `https://app.example.com` — HTTPS, sem caminho nem barra final.
+- `WEB_PASSWORD_HASH`: hash Argon2id forte da senha de acesso. O serviço falha ao iniciar se estiver ausente ou inválido.
+- `API_KEY`: chave aleatória com pelo menos 32 caracteres ASCII imprimíveis. Ela fica apenas no servidor.
 
-# 4. Monitor de ranking
-python3 backend/monitor_ranking.py --once --limit 10
-```
+O guia [SEGURANCA.md](SEGURANCA.md) traz um método interativo para gerar o hash sem colocar a senha em argumentos, histórico do shell ou código. Não grave a senha em texto puro; trate o próprio hash e a chave como segredos. `render.yaml` contém somente marcadores `sync: false`, sem valores secretos.
 
-## Deploy Automatizado (GitHub + Render/Railway + Vercel)
+Em execução normal, o cookie de sessão é `HttpOnly`, `SameSite=Strict` e `Secure`, com validade de oito horas. Requisições de escrita precisam enviar o `Origin` exato configurado. O gateway limita tentativas de login localmente. A API vê os pedidos encaminhados como vindos do mesmo cliente interno, então seus limites são agregados, não por navegador. A configuração do proxy reverso confiável ainda precisa ser validada.
 
-1. Suba esta pasta para um repositório no GitHub.
-2. Conecte o repositório no **Render** ou **Railway** usando o `Dockerfile` (que já instala o Tesseract OCR em português).
-3. Configure um volume persistente apontando para `/app/data` e defina `DB_PATH=/app/data/analisador_links.db`.
-4. Adicione as variáveis de ambiente (`DISCORD_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `SLACK_WEBHOOK_URL`).
-5. Publique a pasta `frontend/` no **Vercel**, **Netlify** ou **GitHub Pages** e atualize `API_BASE` em `frontend/app.js` com a URL pública da API.
+## Desenvolvimento e testes
+
+Instale as dependências com `python -m pip install -r requirements.txt`. Os testes do gateway podem ser executados com `pytest`. O modo de teste dos testes automatizados desativa `Secure` deliberadamente para o cliente de teste; isso não é configuração de produção.
+
+Para qualquer teste manual pelo navegador, use uma origem HTTPS local e configure `APP_ORIGIN` para corresponder exatamente a ela. Não use HTTP, `APP_ORIGIN` fictício ou o modo de teste como atalho para publicar o serviço.
+
+## Estado de implantação
+
+O `render.yaml` registra a configuração existente como referência; **este repositório não está sendo implantado por estas alterações**. Ainda não habilite serviço nem trate a configuração como pronta para produção. Em particular, o plano gratuito do Render não fornece disco persistente: o SQLite pode ser perdido em reinicializações/redeploys. Consulte a lista completa de pendências e os controles necessários em [SEGURANCA.md](SEGURANCA.md).

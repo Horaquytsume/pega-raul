@@ -50,7 +50,8 @@ def despachar_alertas(registro: Dict, dry_run: bool = False) -> List[str]:
     tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if dry_run:
-        print(f"[DRY-RUN] Alerta que seria enviado:\n{msg}\n{'-' * 50}")
+        # Do not print alert content: indicators/targets can contain personal data or URL secrets.
+        print("[DRY-RUN] Alerta simulado; conteúdo omitido por segurança.")
         return ["dry_run"]
 
     if discord_url:
@@ -96,7 +97,7 @@ def verificar_e_alertar(min_score: int = 80, dry_run: bool = False) -> int:
             if not canais:
                 # Nenhum webhook configurado; registra como log_local para evitar loop infinito
                 canais = ["log_local"]
-                print(f"[ALERTA LOCAL] #{reg['id']} | Score {reg['score']} | Alvo: {reg['alvo']}")
+                print("[ALERTA LOCAL] Registro processado sem webhook configurado.")
             for canal in canais:
                 cur.execute(
                     "INSERT OR IGNORE INTO alertas_enviados (analise_id, canal, status) VALUES (?, ?, ?)",
@@ -119,9 +120,13 @@ def main():
 
     print(f"[PEGA RAUL] Agente de alertas iniciado (min_score={args.min_score}, interval={args.interval}s)")
     while True:
-        qtd = verificar_e_alertar(min_score=args.min_score, dry_run=args.dry_run)
-        if qtd:
-            print(f"[PEGA RAUL] {qtd} alerta(s) processado(s).")
+        try:
+            qtd = verificar_e_alertar(min_score=args.min_score, dry_run=args.dry_run)
+            if qtd:
+                print(f"[PEGA RAUL] {qtd} alerta(s) processado(s).")
+        except Exception:
+            # Avoid an uncaught traceback, which may include private record/server details.
+            print("[PEGA RAUL] Falha ao processar alertas; detalhes omitidos.")
         if args.once:
             break
         time.sleep(args.interval)

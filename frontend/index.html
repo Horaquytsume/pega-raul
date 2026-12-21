@@ -13,10 +13,26 @@
       <h1>PEGA RAUL</h1>
       <span class="badge">ANTIFRAUDE</span>
     </div>
-    <div class="status-api" id="api-status">Conectando à API...</div>
+    <div class="topbar-actions">
+      <div class="status-api" id="api-status" role="status" aria-live="polite">Verificando sessão...</div>
+      <button id="btn-logout" class="btn-secondary hidden" type="button">Sair</button>
+    </div>
   </header>
 
-  <main class="container">
+  <main id="login-view" class="auth-container hidden">
+    <section class="card auth-card" aria-labelledby="login-title">
+      <h2 id="login-title">Entrar no Pega Raul</h2>
+      <p class="muted">Informe sua senha para acessar as ferramentas de proteção.</p>
+      <form id="form-login" autocomplete="on">
+        <label for="input-password">Senha de acesso</label>
+        <input type="password" id="input-password" name="password" autocomplete="current-password" required />
+        <button id="btn-login" type="submit">Entrar</button>
+      </form>
+      <p id="login-message" class="auth-message" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <main id="app-content" class="container hidden">
     <section class="grid-2">
       <!-- Card URL -->
       <article class="card">
@@ -54,7 +70,7 @@
         <input type="text" id="den-url" placeholder="Link suspeito" />
         <textarea id="den-desc" rows="3" placeholder="Descreva brevemente como o golpe aconteceu..." required></textarea>
         <label class="checkbox-row">
-          <input type="checkbox" id="den-lgpd" checked required />
+          <input type="checkbox" id="den-lgpd" required />
           Concordo com o compartilhamento anonimizado de indicadores (LGPD).
         </label>
         <button type="submit">Registrar Denúncia</button>
