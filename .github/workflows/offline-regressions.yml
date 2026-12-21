@@ -6,7 +6,7 @@ on:
       - "**"
   pull_request:
     branches:
-      - main
+      - correcoes-protecao-links-20261221
 
 permissions:
   contents: read
