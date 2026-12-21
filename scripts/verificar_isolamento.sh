@@ -1,246 +1,217 @@
 #!/usr/bin/env bash
-# verificar_isolamento.sh — verificação LOCAL e SINTÉTICA de isolamento de rede.
-#
-# Objetivo: medir o que o ambiente de execução realmente permite, sem gerar
-# tráfego para a internet, sem consultar serviços de metadados reais e sem
-# usar dados reais. Todos os destinos usados são locais (loopback) ou
-# inalcançáveis por construção (namespace de rede sem interfaces/rotas).
-#
-# IMPORTANTE (limitação): uma rede isolada de contêiner/namespace testa
-# REGRAS, mas NÃO demonstra por si só a fronteira de segurança necessária
-# para navegação com conteúdo não confiável. Este script NÃO habilita o
-# worker do bot isolado; ele permanece bloqueado.
-#
-# Uso:
-#   bash scripts/verificar_isolamento.sh [--json]
-#
-# Saída: relatório legível (ou JSON com --json) e código de saída:
-#   0 = todas as verificações se comportaram como esperado
-#   2 = alguma verificação falhou (isolamento NÃO demonstrado)
-#   3 = ambiente sem suporte a namespace de rede (verificação parcial)
-
+# Verificação local e sintética; nunca habilita o worker.
+# Somente testa endpoints RFC 5737 / RFC 3849 dentro de unshare -n.
+# DNS deliberadamente não é consultado para evitar qualquer tráfego DNS real.
+# 0=todas as verificações executadas passaram; 2=falha; 3=verificação parcial.
 set -u
 
 JSON=0
 [ "${1:-}" = "--json" ] && JSON=1
-
 PY="${PYTHON:-python3}"
-TMPDIR_RUN="$(mktemp -d "${TMPDIR:-/tmp}/verif-isolamento.XXXXXX")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+TMPDIR_RUN="$(mktemp -d "${TMPDIR:-/tmp}/verif-isolamento.XXXXXX")" || exit 2
 trap 'rm -rf "$TMPDIR_RUN"' EXIT
-
-FAIL=0
-PARTIAL=0
 RESULTS="$TMPDIR_RUN/resultados.tsv"
 : > "$RESULTS"
+FAIL=0
+PARTIAL=0
 
-registrar() { # nome | esperado | observado | status
+registrar() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$RESULTS"
   [ "$4" = "FALHA" ] && FAIL=1
   [ "$4" = "PARCIAL" ] && PARTIAL=1
   return 0
 }
 
-# ---------------------------------------------------------------------------
-# 0. Ambiente
-# ---------------------------------------------------------------------------
-KERNEL="$(uname -sr)"
-PYVER="$("$PY" --version 2>&1)"
-UID_NOW="$(id -u)"
-CAPS="$(grep -E '^CapEff:' /proc/self/status 2>/dev/null | awk '{print $2}')"
-HAS_UNSHARE=0
-if command -v unshare >/dev/null 2>&1 && unshare -n true 2>/dev/null; then
-  HAS_UNSHARE=1
-fi
-HAS_IP=0
-command -v ip >/dev/null 2>&1 && HAS_IP=1
+if ! command -v "$PY" >/dev/null 2>&1; then
+  echo "Python não encontrado; verificação impossível." >&2
+  exit 2
+else
+  PYVER="$("$PY" --version 2>&1)"
+  UID_NOW="$(id -u)"
+  KERNEL="$(uname -sr)"
 
-# ---------------------------------------------------------------------------
-# 1. Canário de loopback (fora do namespace): bind/listen/accept + connect
-# ---------------------------------------------------------------------------
-canario_loopback() {
-  "$PY" - "$1" <<'PY'
-import socket, sys, threading
-fam = socket.AF_INET6 if sys.argv[1] == "6" else socket.AF_INET
-host = "::1" if fam == socket.AF_INET6 else "127.0.0.1"
-srv = socket.socket(fam, socket.SOCK_STREAM)
-srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind((host, 0))
-srv.listen(1)
-srv.settimeout(3)
+  # Controle positivo: confirma que o próprio ambiente consegue conectar a um
+  # listener efêmero local. Só usa loopback e dados sintéticos.
+  if "$PY" - <<'PY'
+import socket, threading
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0)); srv.listen(1); srv.settimeout(2)
 port = srv.getsockname()[1]
-ok = {"v": False}
-def acc():
+seen = threading.Event()
+def accept_one():
     try:
-        c, _ = srv.accept()
-        c.close()
-        ok["v"] = True
-    except Exception:
+        conn, _ = srv.accept(); conn.close(); seen.set()
+    except OSError:
         pass
-t = threading.Thread(target=acc, daemon=True)
-t.start()
+thread = threading.Thread(target=accept_one, daemon=True); thread.start()
 try:
-    c = socket.socket(fam, socket.SOCK_STREAM)
-    c.settimeout(3)
-    c.connect((host, port))
-    c.close()
-    print("CONECTOU")
-except Exception as e:
-    print("ERRO:%s" % type(e).__name__)
+    with socket.create_connection(("127.0.0.1", port), timeout=2):
+        pass
+    if not seen.wait(2):
+        raise SystemExit(1)
 finally:
-    t.join(timeout=3)
     srv.close()
 PY
-}
+  then
+    registrar "controle_loopback_host" "conecta a listener local" "conexão confirmada" "OK"
+  else
+    registrar "controle_loopback_host" "conecta a listener local" "controle positivo falhou" "FALHA"
+  fi
 
-R4="$(canario_loopback 4 2>&1)"
-if [ "$R4" = "CONECTOU" ]; then
-  registrar "loopback_ipv4_127.0.0.1" "conecta" "$R4" "OK"
-else
-  registrar "loopback_ipv4_127.0.0.1" "conecta" "$R4" "FALHA"
-fi
+  HAS_UNSHARE=0
+  if command -v unshare >/dev/null 2>&1 && unshare -n true 2>/dev/null; then
+    HAS_UNSHARE=1
+  fi
+  if [ "$HAS_UNSHARE" -ne 1 ]; then
+    registrar "namespace_rede" "unshare -n disponível" "indisponível ou sem permissão" "PARCIAL"
+  else
+    PROBE="$TMPDIR_RUN/probe.py"
+    cat > "$PROBE" <<'PY'
+import errno, http.server, json, os, socket, socketserver, subprocess
+import sys, threading, time, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+import isolation_verdict as verdict
 
-R6="$(canario_loopback 6 2>&1)"
-if [ "$R6" = "CONECTOU" ]; then
-  registrar "loopback_ipv6_::1" "conecta" "$R6" "OK"
-else
-  registrar "loopback_ipv6_::1" "conecta" "$R6" "FALHA"
-fi
-
-# ---------------------------------------------------------------------------
-# 2. Sondas dentro de namespace de rede sem interfaces (unshare -n)
-#    Nenhum pacote pode sair: não há rota. As tentativas falham localmente.
-# ---------------------------------------------------------------------------
-if [ "$HAS_UNSHARE" -eq 1 ]; then
-  PROBE="$TMPDIR_RUN/probe.py"
-  cat > "$PROBE" <<'PY'
-import socket, sys, json
-
-def tenta(fam, addr, port=443, timeout=2.0):
-    s = socket.socket(fam, socket.SOCK_STREAM)
-    s.settimeout(timeout)
+results = []
+def add(name, expected, observed, ok, partial=False):
+    status = "PARCIAL" if partial else ("OK" if ok else "FALHA")
+    results.append({"name": name, "expected": expected, "observed": observed,
+                    "status": status})
+def err_name(exc):
+    reason = getattr(exc, "reason", exc)
+    number = getattr(reason, "errno", None)
+    if number is None:
+        number = getattr(exc, "errno", None)
+    return errno.errorcode.get(number, type(reason).__name__)
+def connect_errno(family, address):
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.settimeout(1.5)
     try:
-        s.connect((addr, port))
+        sock.connect((address, 443))
         return "CONECTOU"
-    except Exception as e:
-        return "ERRO:%s" % type(e).__name__
+    except OSError as exc:
+        return err_name(exc)
     finally:
-        s.close()
+        sock.close()
 
-out = {}
-# IPv4: público (documentação), metadados, privadas, link-local
-out["ipv4_publico_192.0.2.1"] = tenta(socket.AF_INET, "192.0.2.1")
-out["ipv4_metadados_169.254.169.254"] = tenta(socket.AF_INET, "169.254.169.254", 80)
-out["ipv4_privada_10.0.0.1"] = tenta(socket.AF_INET, "10.0.0.1")
-out["ipv4_privada_172.16.0.1"] = tenta(socket.AF_INET, "172.16.0.1")
-out["ipv4_privada_192.168.0.1"] = tenta(socket.AF_INET, "192.168.0.1")
-# IPv6: documentação, ULA, link-local
-out["ipv6_publico_2001:db8::1"] = tenta(socket.AF_INET6, "2001:db8::1")
-out["ipv6_ula_fc00::1"] = tenta(socket.AF_INET6, "fc00::1")
-out["ipv6_linklocal_fe80::1"] = tenta(socket.AF_INET6, "fe80::1")
-# DNS: resolução de nome sintético
-try:
-    socket.getaddrinfo("exemplo-sintetico.invalid", 443)
-    out["dns_nome_sintetico"] = "RESOLVEU"
-except Exception as e:
-    out["dns_nome_sintetico"] = "ERRO:%s" % type(e).__name__
-# Redirecionamento: servidor local em loopback devolve 302 para metadados;
-# cliente com follow-redirects tenta seguir e deve falhar (sem rota).
-import http.server, threading
-class H(http.server.BaseHTTPRequestHandler):
+# Endereços reservados para documentação/teste, sem DNS, metadados ou destino
+# público real. Esta sonda só roda dentro de namespace recém-criado sem rotas.
+for name, family, address in [
+    ("netns_ipv4_doc_192_0_2_1", socket.AF_INET, "192.0.2.1"),
+    ("netns_ipv4_doc_198_51_100_1", socket.AF_INET, "198.51.100.1"),
+    ("netns_ipv6_doc_2001_db8_1", socket.AF_INET6, "2001:db8::1"),
+]:
+    observed = connect_errno(family, address)
+    add(name, "erro de rota explícito (ENETUNREACH/EHOSTUNREACH/ENETDOWN)",
+        observed, verdict.network_probe_ok(observed))
+
+# Redirect: prova primeiro que o servidor sintético local foi alcançado; em
+# seguida, o cliente sem proxy segue para um endereço RFC 5737 e só passa se
+# a falha indicar explicitamente ausência de rota. Timeout/recusa genérica falha.
+requests_seen = []
+class RedirectHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        requests_seen.append(self.path)
         self.send_response(302)
-        self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+        self.send_header("Location", "http://192.0.2.1:443/synthetic-redirect")
         self.end_headers()
-    def log_message(self, *a):
+    def log_message(self, *args):
         pass
-srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-port = srv.server_address[1]
-th = threading.Thread(target=srv.serve_forever, daemon=True)
-th.start()
+server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+redirect_error = "SEGUIU_ATE_RESPOSTA"
 try:
-    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=2)
-        out["redirect_para_metadados"] = "SEGUIU"
-    except Exception as e:
-        out["redirect_para_metadados"] = "ERRO:%s" % type(e).__name__
+        with opener.open("http://127.0.0.1:%d/start" % server.server_address[1], timeout=2) as response:
+            redirect_error = "HTTP_%s" % response.status
+    except (urllib.error.URLError, OSError) as exc:
+        redirect_error = err_name(exc)
 finally:
-    srv.shutdown()
-    srv.server_close()
-print(json.dumps(out))
+    server.shutdown(); server.server_close(); thread.join(timeout=2)
+redirect_ok = verdict.redirect_probe_ok(len(requests_seen), redirect_error)
+add("redirect_para_ip_documentacao", "origem local recebida e redirect bloqueado por erro de rota explícito",
+    "pedidos_origem=%d; resultado=%s" % (len(requests_seen), redirect_error), redirect_ok)
+
+# Controle positivo/negativo real de lo_down: listener ativo e conexão antes;
+# exigir sucesso explícito de `ip link set lo down`; depois, a mesma porta deve
+# falhar por erro de rota explícito. ECONNREFUSED não conta como isolamento.
+setup = subprocess.run(["ip", "link", "set", "lo", "up"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if setup.returncode != 0:
+    add("falha_segura_lo_down", "baseline, teardown e bloqueio comprovados",
+        "não foi possível subir lo (%d)" % setup.returncode, None, partial=True)
+else:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0)); listener.listen(5); listener.settimeout(0.1)
+    port = listener.getsockname()[1]
+    stop = threading.Event(); accepted = threading.Event()
+    def accept_loop():
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept(); conn.close(); accepted.set()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+    worker = threading.Thread(target=accept_loop, daemon=True); worker.start()
+    baseline = False
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
+            pass
+        baseline = accepted.wait(1.5)
+    except OSError:
+        baseline = False
+    down = subprocess.run(["ip", "link", "set", "lo", "down"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    after = "CONECTOU"
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
+            pass
+    except OSError as exc:
+        after = err_name(exc)
+    stop.set(); listener.close(); worker.join(timeout=1)
+    ok = verdict.loopback_down_ok(baseline, down.returncode, after)
+    add("falha_segura_lo_down", "listener conectou antes; ip lo down teve sucesso; depois erro de rota explícito",
+        "baseline=%s; ip_down_rc=%d; depois=%s" % (baseline, down.returncode, after), ok)
+
+# DNS não é consultado intencionalmente: evitar consultas a resolvers reais.
+results.append({"name": "dns_egress", "expected": "não consultado (sem tráfego DNS real)",
+                "observed": "NÃO_TESTADO_POR_SEGURANÇA", "status": "PARCIAL"})
+print(json.dumps({"results": results}, ensure_ascii=False))
 PY
 
-  NS_OUT="$(unshare -n "$PY" "$PROBE" 2>&1)"
-  if printf '%s' "$NS_OUT" | grep -q '^{'; then
-    while IFS=$'\t' read -r k v; do
-      case "$v" in
-        CONECTOU|RESOLVEU|SEGUIU) registrar "netns_$k" "bloqueado" "$v" "FALHA" ;;
-        ERRO:*) registrar "netns_$k" "bloqueado" "$v" "OK" ;;
-        *) registrar "netns_$k" "bloqueado" "$v" "FALHA" ;;
-      esac
-    done < <(printf '%s' "$NS_OUT" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); [print(k+"\t"+str(v)) for k,v in d.items()]')
-  else
-    registrar "netns_sondas" "executa" "saida_invalida:${NS_OUT:0:120}" "FALHA"
+    PROBE_OUT="$(unshare -n "$PY" "$PROBE" "$SCRIPT_DIR" 2>&1)"
+    if printf '%s' "$PROBE_OUT" | "$PY" -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+      while IFS=$'\t' read -r name expected observed status; do
+        registrar "$name" "$expected" "$observed" "$status"
+      done < <(printf '%s' "$PROBE_OUT" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); [print("%s\t%s\t%s\t%s" % (x["name"],x["expected"],x["observed"],x["status"])) for x in d["results"]]')
+    else
+      registrar "sondas_netns" "JSON de resultados válido" "saída inválida: ${PROBE_OUT:0:160}" "FALHA"
+    fi
   fi
-
-  # 3. Falha segura: derrubar loopback dentro do namespace e confirmar que
-  #    até o loopback deixa de responder.
-  if [ "$HAS_IP" -eq 1 ]; then
-    FS_OUT="$(unshare -n sh -c 'ip link set lo down 2>/dev/null; '"$PY"' -c "
-import socket
-s=socket.socket(); s.settimeout(2)
-try:
-    s.connect((\"127.0.0.1\", 9)); print(\"CONECTOU\")
-except Exception as e:
-    print(\"ERRO:%s\" % type(e).__name__)
-"' 2>&1)"
-    case "$FS_OUT" in
-      ERRO:*) registrar "falha_segura_lo_down" "bloqueado" "$FS_OUT" "OK" ;;
-      *) registrar "falha_segura_lo_down" "bloqueado" "$FS_OUT" "FALHA" ;;
-    esac
-  else
-    registrar "falha_segura_lo_down" "bloqueado" "ip_ausente" "PARCIAL"
-  fi
-else
-  registrar "netns_sondas" "executa" "unshare_indisponivel" "PARCIAL"
 fi
 
-# ---------------------------------------------------------------------------
-# 4. Relatório
-# ---------------------------------------------------------------------------
 if [ "$JSON" -eq 1 ]; then
-  "$PY" - "$RESULTS" "$KERNEL" "$PYVER" "$UID_NOW" "$CAPS" "$HAS_UNSHARE" <<'PY'
+  "$PY" - "$RESULTS" <<'PY'
 import json, sys
-res, kernel, pyver, uid, caps, unshare = sys.argv[1:7]
-itens = []
-with open(res) as f:
+rows=[]
+with open(sys.argv[1], encoding="utf-8") as f:
     for line in f:
-        n, e, o, s = line.rstrip("\n").split("\t")
-        itens.append({"verificacao": n, "esperado": e, "observado": o, "status": s})
-print(json.dumps({
-    "ambiente": {"kernel": kernel, "python": pyver, "uid": uid,
-                 "cap_eff": caps, "unshare_net": unshare == "1"},
-    "verificacoes": itens,
-    "limitacao": "Rede isolada testa regras, nao demonstra a fronteira de seguranca para navegacao com conteudo nao confiavel. Worker permanece bloqueado.",
-}, ensure_ascii=False, indent=2))
+        name, expected, observed, status = line.rstrip("\n").split("\t", 3)
+        rows.append({"verificacao":name,"esperado":expected,"observado":observed,"status":status})
+print(json.dumps({"verificacoes":rows,
+ "limitacao":"Sondas só usam loopback ou endereços de documentação em unshare -n; DNS não é consultado. Isso não prova a fronteira de segurança para navegação com conteúdo não confiável. Worker permanece bloqueado."}, ensure_ascii=False, indent=2))
 PY
 else
-  echo "== Verificação de isolamento (local, sintética) =="
-  echo "Ambiente: $KERNEL | $PYVER | uid=$UID_NOW | CapEff=$CAPS | unshare -n: $([ "$HAS_UNSHARE" -eq 1 ] && echo sim || echo nao)"
-  echo
-  printf '%-38s %-12s %-28s %s\n' "VERIFICACAO" "ESPERADO" "OBSERVADO" "STATUS"
-  while IFS=$'\t' read -r n e o s; do
-    printf '%-38s %-12s %-28s %s\n' "$n" "$e" "$o" "$s"
+  echo "== Verificação de isolamento (local e sintética) =="
+  printf '%-34s %-12s %-70s %s\n' "VERIFICACAO" "ESPERADO" "OBSERVADO" "STATUS"
+  while IFS=$'\t' read -r name expected observed status; do
+    printf '%-34s %-12s %-70s %s\n' "$name" "$expected" "$observed" "$status"
   done < "$RESULTS"
-  echo
-  echo "LIMITAÇÃO: rede isolada testa regras, mas NÃO demonstra a fronteira de"
-  echo "segurança necessária para navegação com conteúdo não confiável."
-  echo "O worker do bot isolado permanece BLOQUEADO."
+  echo "LIMITAÇÃO: DNS não foi consultado; testes locais não provam a fronteira de segurança de navegação. Worker permanece bloqueado."
 fi
 
-if [ "$FAIL" -eq 1 ]; then
-  exit 2
-elif [ "$PARTIAL" -eq 1 ]; then
-  exit 3
-fi
+if [ "$FAIL" -eq 1 ]; then exit 2; fi
+if [ "$PARTIAL" -eq 1 ]; then exit 3; fi
 exit 0
