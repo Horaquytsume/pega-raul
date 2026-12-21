@@ -183,6 +183,30 @@ def extrair_indicadores_texto(texto: str) -> Dict:
     }
 
 
+def _dados_ocr_para_persistencia(dados: Dict) -> Dict:
+    """Keep only low-risk aggregates in SQLite; detailed OCR remains transient."""
+    contagens = {
+        "chaves_pix": len(dados.get("chaves_pix") or []),
+        "telefones": len(dados.get("telefones") or []),
+        "cnpjs": len(dados.get("cnpjs") or []),
+        "urls": len(dados.get("urls") or []),
+    }
+    resumo = (
+        "OCR agregado; conteúdo e identificadores omitidos. "
+        + "; ".join(f"{nome}={quantidade}" for nome, quantidade in contagens.items())
+    )
+    return {
+        # Avoid retaining the uploaded filename, image fingerprint, raw text, or IOCs.
+        "arquivo": "print",
+        "hash_sha256": "",
+        "texto_extraido": resumo,
+        "chaves_pix": "[]",
+        "telefones": "[]",
+        "cnpjs": "[]",
+        "urls": "[]",
+    }
+
+
 def processar_print(caminho: str, salvar_db: bool = True) -> Dict:
     path = Path(caminho)
     if not path.is_file():
@@ -198,6 +222,7 @@ def processar_print(caminho: str, salvar_db: bool = True) -> Dict:
         init_db()
         conn = get_connection()
         cur = conn.cursor()
+        persistidos = _dados_ocr_para_persistencia(dados)
         cur.execute(
             """
             INSERT INTO analises_ocr (
@@ -205,13 +230,13 @@ def processar_print(caminho: str, salvar_db: bool = True) -> Dict:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                path.name,
-                hash_sha256,
-                dados["texto_extraido"],
-                json.dumps(dados["chaves_pix"], ensure_ascii=False),
-                json.dumps(dados["telefones"], ensure_ascii=False),
-                json.dumps(dados["cnpjs"], ensure_ascii=False),
-                json.dumps(dados["urls"], ensure_ascii=False),
+                persistidos["arquivo"],
+                persistidos["hash_sha256"],
+                persistidos["texto_extraido"],
+                persistidos["chaves_pix"],
+                persistidos["telefones"],
+                persistidos["cnpjs"],
+                persistidos["urls"],
                 dados["score"],
             ),
         )
@@ -219,14 +244,11 @@ def processar_print(caminho: str, salvar_db: bool = True) -> Dict:
 
         # Envia casos críticos (score >= 80) para tabela analises para acionar agente_alertas.py
         if dados["score"] >= 80:
-            alvo = (
-                dados["urls"][0]
-                if dados["urls"]
-                else (dados["chaves_pix"][0] if dados["chaves_pix"] else f"print:{path.name}")
-            )
+            # Ranking/alert records must not become a second store for extracted IOCs.
+            alvo = "print:ocr"
             resumo = (
-                f"OCR crítico ({dados['score']}/100) no arquivo {path.name}. "
-                + "; ".join(dados["indicadores"])
+                f"OCR crítico ({dados['score']}/100); conteúdo e identificadores omitidos. "
+                f"{len(dados['indicadores'])} sinais agregados."
             )
             cur.execute(
                 """
@@ -238,7 +260,7 @@ def processar_print(caminho: str, salvar_db: bool = True) -> Dict:
                     alvo,
                     dados["score"],
                     dados["nivel_risco"],
-                    json.dumps(dados["indicadores"], ensure_ascii=False),
+                    json.dumps([f"{len(dados['indicadores'])} sinais OCR agregados"], ensure_ascii=False),
                     resumo,
                 ),
             )
