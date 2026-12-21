@@ -107,6 +107,20 @@ def test_private_reserved_local_and_credential_urls_rejected(client):
         assert "secret" not in response.text
 
 
+def test_url_length_is_bounded_before_pydantic_url_parsing(client):
+    too_long = "https://example.com/" + ("a" * 2048)
+    analysis = client.post("/api/analisar-url", json={"url": too_long}, headers=auth())
+    assert analysis.status_code == 422
+    assert "a" * 80 not in analysis.text
+
+    complaint = client.post(
+        "/api/denuncias", headers=auth(),
+        json={"descricao": "Relato sintético", "url_suspeita": too_long, "consentimento_lgpd": True},
+    )
+    assert complaint.status_code == 422
+    assert "a" * 80 not in complaint.text
+
+
 def test_dns_resolver_rejects_private_resolution(client, monkeypatch):
     monkeypatch.setattr(api, "require_public_dns", lambda *args: (_ for _ in ()).throw(ValueError("private")))
     response = client.post("/api/analisar-url", json={"url": "https://example.com", "resolver_dns": True}, headers=auth())
