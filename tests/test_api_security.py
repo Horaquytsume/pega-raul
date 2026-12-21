@@ -163,6 +163,26 @@ def test_filename_sanitized_and_temp_file_removed(client, monkeypatch, tmp_path)
     assert list(tmp_path.iterdir()) == [tmp_path / "test.db"]
 
 
+def test_failed_ocr_removes_temporary_upload_and_does_not_echo_paths(client, monkeypatch, tmp_path):
+    private_error = "synthetic-private-ocr-path-do-not-return"
+
+    def fail_ocr(path, salvar_db):
+        raise RuntimeError(private_error)
+
+    monkeypatch.setattr(api, "processar_print", fail_ocr)
+    response = client.post(
+        "/api/analisar-print",
+        headers=auth(),
+        files={"arquivo": ("sintetico.png", _png(), "image/png")},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "OCR service unavailable"}
+    assert private_error not in response.text
+    assert str(tmp_path) not in response.text
+    assert list(tmp_path.iterdir()) == [tmp_path / "test.db"]
+
+
 def test_ocr_limit_is_ten_per_minute(client, monkeypatch):
     monkeypatch.setattr(api, "processar_print", lambda path, salvar_db: {"score": 0})
     for _ in range(10):
