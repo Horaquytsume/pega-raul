@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
+from scripts.runtime_readiness import check_runtime_readiness
+
 VOLUME_ROOT=Path('/data')
 DB_NAME_RE=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:db|sqlite|sqlite3)\Z')
 REQUIRED_GATEWAY_ENV=('API_KEY','WEB_PASSWORD_HASH','APP_ORIGIN')
@@ -100,11 +102,21 @@ def run_supervised(config:RuntimeConfig,*,env:Mapping[str,str]|None=None,process
         return 0
     finally: _stop_processes(processes)
 
+def storage_preflight(env:Mapping[str,str]|None=None)->dict:
+    """Run the non-network storage probe before any supervised process starts."""
+    return check_runtime_readiness(env,volume_root=VOLUME_ROOT)
+
 def main()->int:
     if os.environ.get('PEGA_RAILWAY_EXPERIMENTAL')!='enable-explicitly':
         print('[SUPERVISOR] Experimento desativado; nenhum processo iniciado.',file=sys.stderr,flush=True); return 2
     try: config=validate_config()
     except ConfigError as exc: print(f'[SUPERVISOR] Configuração recusada: {exc}',file=sys.stderr,flush=True); return 2
+    try:
+        preflight=storage_preflight()
+    except Exception:
+        print('[SUPERVISOR] Preflight de armazenamento falhou; nenhum processo iniciado.',file=sys.stderr,flush=True); return 2
+    if not isinstance(preflight,dict) or preflight.get('ready') is not True:
+        print('[SUPERVISOR] Preflight de armazenamento reprovado; nenhum processo iniciado.',file=sys.stderr,flush=True); return 2
     stopped=threading.Event(); old={}
     def request_stop(_signum,_frame): stopped.set()
     for sig in (signal.SIGTERM,signal.SIGINT): old[sig]=signal.signal(sig,request_stop)
