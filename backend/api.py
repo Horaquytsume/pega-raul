@@ -5,6 +5,7 @@ import hmac
 import logging
 import os
 import tempfile
+import threading
 import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image, UnidentifiedImageError
-from pydantic import AnyHttpUrl, BaseModel, Field, field_validator
+from pydantic import AnyHttpUrl, BaseModel, Field, StrictBool, field_validator
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -26,6 +27,7 @@ from central_denuncias import gerar_boletim_unificado, registrar_denuncia
 from database import get_connection, init_db
 from processador_ocr import processar_print
 from security import (
+    MAX_CONCURRENT_OCR,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_HEIGHT,
     MAX_IMAGE_PIXELS,
@@ -45,6 +47,8 @@ _IMAGE_FORMATS = {
     "image/webp": (".webp", "WEBP", lambda data: len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"),
     "image/bmp": (".bmp", "BMP", lambda data: data.startswith(b"BM")),
 }
+# Independent of general request concurrency: at most one heavy OCR job per worker.
+_OCR_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_OCR)
 
 
 @asynccontextmanager
@@ -154,7 +158,7 @@ class DenunciaRequest(BaseModel):
     telefone: Optional[str] = Field(default="", max_length=40)
     url_suspeita: Optional[AnyHttpUrl] = Field(default=None, max_length=2048)
     descricao: str = Field(..., min_length=5, max_length=10_000)
-    consentimento_lgpd: bool
+    consentimento_lgpd: StrictBool
 
     @field_validator("consentimento_lgpd")
     @classmethod
@@ -227,26 +231,33 @@ async def _read_bounded_upload(arquivo: UploadFile) -> tuple[bytes, str, str]:
 
 @app.post("/api/analisar-print", dependencies=[Depends(require_api_key)])
 async def endpoint_analisar_print(request: Request, arquivo: UploadFile = File(...)):
-    content, ext, _ = await _read_bounded_upload(arquivo)
-    safe_name = sanitize_filename(arquivo.filename, ext)
-    temp_root = os.getenv("UPLOAD_TMP_DIR") or None
+    # The upload and OCR path can allocate multiple full-size image buffers. Fail fast
+    # rather than queueing jobs; this cap is separate from general HTTP concurrency.
+    if not _OCR_SEMAPHORE.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="OCR capacity temporarily unavailable")
     try:
-        with tempfile.TemporaryDirectory(prefix="pega-raul-", dir=temp_root) as tmpdir:
-            tmp_path = Path(tmpdir) / "image.dat"
-            tmp_path.write_bytes(content)
-            try:
-                resultado = processar_print(str(tmp_path), salvar_db=True)
-            except RuntimeError:
-                raise HTTPException(status_code=503, detail="OCR service unavailable")
-            except (ValueError, OSError):
-                raise HTTPException(status_code=400, detail="Invalid image content")
-            resultado["arquivo"] = safe_name
-            return resultado
-    except HTTPException:
-        raise
-    except Exception:
-        # The generic exception handler emits no exception text or filesystem paths.
-        raise
+        content, ext, _ = await _read_bounded_upload(arquivo)
+        safe_name = sanitize_filename(arquivo.filename, ext)
+        temp_root = os.getenv("UPLOAD_TMP_DIR") or None
+        try:
+            with tempfile.TemporaryDirectory(prefix="pega-raul-", dir=temp_root) as tmpdir:
+                tmp_path = Path(tmpdir) / "image.dat"
+                tmp_path.write_bytes(content)
+                try:
+                    resultado = processar_print(str(tmp_path), salvar_db=True)
+                except RuntimeError:
+                    raise HTTPException(status_code=503, detail="OCR service unavailable")
+                except (ValueError, OSError):
+                    raise HTTPException(status_code=400, detail="Invalid image content")
+                resultado["arquivo"] = safe_name
+                return resultado
+        except HTTPException:
+            raise
+        except Exception:
+            # The generic exception handler emits no exception text or filesystem paths.
+            raise
+    finally:
+        _OCR_SEMAPHORE.release()
 
 
 @app.get("/api/ranking", dependencies=[Depends(require_api_key)])
