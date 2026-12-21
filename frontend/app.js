@@ -14,9 +14,14 @@ const loginButton = document.getElementById("btn-login");
 const loginMessage = document.getElementById("login-message");
 const logoutButton = document.getElementById("btn-logout");
 const apiStatus = document.getElementById("api-status");
+const ocrResultBox = document.getElementById("resultado-ocr");
+const ocrFileInput = document.getElementById("input-print");
 
 function showLogin(message = "") {
   isAuthenticated = false;
+  ocrResultBox.textContent = "";
+  ocrResultBox.classList.add("hidden");
+  ocrFileInput.value = "";
   appContent.classList.add("hidden");
   loginView.classList.remove("hidden");
   logoutButton.classList.add("hidden");
@@ -227,8 +232,8 @@ document.getElementById("form-url").addEventListener("submit", async (event) => 
 
 document.getElementById("form-ocr").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const box = document.getElementById("resultado-ocr");
-  const fileInput = document.getElementById("input-print");
+  const box = ocrResultBox;
+  const fileInput = ocrFileInput;
   if (!fileInput.files.length) return;
 
   box.classList.remove("hidden");
@@ -247,11 +252,13 @@ document.getElementById("form-ocr").addEventListener("submit", async (event) => 
       `Chaves Pix: ${(data.chaves_pix || []).join(", ") || "Nenhuma"}\n` +
       `Telefones: ${(data.telefones || []).join(", ") || "Nenhum"}\n` +
       `CNPJs: ${(data.cnpjs || []).join(", ") || "Nenhum"}\n` +
-      `URLs: ${(data.urls || []).join(", ") || "Nenhuma"}\n` +
-      `SHA-256: ${data.hash_sha256}`;
+      `URLs: ${(data.urls || []).join(", ") || "Nenhuma"}`;
     carregarRanking();
   } catch {
     if (isAuthenticated) box.textContent = "Não foi possível analisar o print. Tente novamente mais tarde.";
+  } finally {
+    // Release the selected local file once its request is complete.
+    fileInput.value = "";
   }
 });
 
