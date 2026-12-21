@@ -43,32 +43,35 @@ MAX_LOGIN_BODY = 4096
 AUTH_FAILURE_BODY = {"detail": "Authentication failed"}
 
 
-def _validated_origin(value: str | None) -> str:
-    """Require a literal HTTPS origin, with no path, credentials, or wildcard."""
+def _validated_origin(value: str | None, *, allow_http_loopback: bool = False) -> str:
+    """Require an exact HTTPS origin, or explicitly permit canonical HTTP loopback."""
+    message = "APP_ORIGIN must be an exact canonical HTTPS origin"
     if not value or value != value.strip():
-        raise RuntimeError("APP_ORIGIN must be configured as an exact HTTPS origin")
+        raise RuntimeError(message)
     parsed = urlsplit(value)
     if (
-        parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-        or parsed.password is not None or parsed.path or parsed.query or parsed.fragment
-        or "*" in value or parsed.netloc.endswith(":")
+        not parsed.hostname or parsed.username is not None or parsed.password is not None
+        or parsed.path or parsed.query or parsed.fragment or "*" in value
+        or parsed.netloc.endswith(":") or value.endswith("/")
+        or any(ch in value for ch in "\r\n")
     ):
-        raise RuntimeError("APP_ORIGIN must be configured as an exact HTTPS origin")
+        raise RuntimeError(message)
     try:
-        _ = parsed.port
+        port = parsed.port
     except ValueError as exc:
-        raise RuntimeError("APP_ORIGIN must be configured as an exact HTTPS origin") from exc
-    # Reject alternate spellings so exact Origin comparison remains predictable.
-    if value.endswith("/") or any(ch in value for ch in "\r\n"):
-        raise RuntimeError("APP_ORIGIN must be configured as an exact HTTPS origin")
+        raise RuntimeError(message) from exc
     host = parsed.hostname
-    # Accept only canonical browser-serialized DNS origins. Avoid ambiguous
-    # uppercase names and the default port, which browsers remove from Origin.
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host) or ".." in host:
-        raise RuntimeError("APP_ORIGIN must be a canonical HTTPS DNS origin")
-    canonical = "https://" + host + ((":" + str(parsed.port)) if parsed.port and parsed.port != 443 else "")
+    if parsed.scheme == "https" and not allow_http_loopback:
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host) or ".." in host:
+            raise RuntimeError("APP_ORIGIN must be a canonical HTTPS DNS origin")
+        canonical = "https://" + host + ((":" + str(port)) if port and port != 443 else "")
+    elif allow_http_loopback and parsed.scheme == "http" and host in {"localhost", "127.0.0.1"}:
+        # HTTP is permitted solely for the opt-in SSH-tunnel test profile.
+        canonical = "http://" + host + ((":" + str(port)) if port and port != 80 else "")
+    else:
+        raise RuntimeError(message)
     if value != canonical:
-        raise RuntimeError("APP_ORIGIN must be a canonical HTTPS DNS origin")
+        raise RuntimeError("APP_ORIGIN must use its canonical browser-serialized form")
     return value
 
 
