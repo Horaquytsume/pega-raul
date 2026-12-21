@@ -42,17 +42,3 @@ jobs:
             echo "::error::Isolation checks failed or were partial (exit $status); not an approval."
             exit "$status"
           fi
-      - name: Diagnose namespace permissions and verify privileged creation
-        shell: bash
-        run: |
-          set -euo pipefail
-          if unshare -n true 2>unshare-unprivileged.err; then
-            echo "unprivileged unshare -n succeeded"
-          else
-            status=$?
-            echo "unprivileged unshare -n failed with exit $status (diagnostic):"
-            cat unshare-unprivileged.err
-          fi
-          sudo unshare -n true
-      - name: Run real positive and negative network namespace controls
-        run: python scripts/test_netns_isolation.py

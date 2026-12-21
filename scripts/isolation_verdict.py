@@ -26,8 +26,10 @@ def loopback_down_ok(baseline_connected: bool, teardown_returncode: int,
 
 
 def exit_code(statuses) -> int:
-    """Fail closed: failures=2, required partial checks=3, otherwise success."""
+    """Fail closed: failures/unknown=2, required partial checks=3, else success."""
     statuses = set(statuses)
+    if statuses - {"OK", "NÃO_TESTADO", "PARCIAL", "FALHA"}:
+        return 2
     if "FALHA" in statuses:
         return 2
     if "PARCIAL" in statuses:

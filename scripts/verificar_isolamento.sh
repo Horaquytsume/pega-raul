@@ -106,98 +106,6 @@ for name, family, address in [
     add(name, "erro de rota explícito (ENETUNREACH/EHOSTUNREACH/ENETDOWN)",
         observed, verdict.network_probe_ok(observed))
 
-# Redirect: primeiro provar que loopback está ativo e o cliente realmente segue
-# um 302 local até 200; depois exigir origem recebida e erro de rota explícito
-# para o endereço RFC 5737. Timeout/recusa genérica nunca prova bloqueio.
-requests_seen = {"control": 0, "final": 0, "target": 0}
-class RedirectHandler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/final":
-            requests_seen["final"] += 1
-            body = b"ok"
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        elif self.path == "/control":
-            requests_seen["control"] += 1
-            self.send_response(302)
-            self.send_header("Location", "http://127.0.0.1:%d/final" % self.server.server_address[1])
-            self.end_headers()
-        else:
-            requests_seen["target"] += 1
-            self.send_response(302)
-            self.send_header("Location", "http://192.0.2.1:443/synthetic-redirect")
-            self.end_headers()
-    def log_message(self, *args):
-        pass
-server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
-thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-control_status = 0
-try:
-    try:
-        with opener.open("http://127.0.0.1:%d/control" % server.server_address[1], timeout=2) as response:
-            control_status = response.status
-    except (urllib.error.URLError, OSError):
-        pass
-control_ok = verdict.redirect_control_ok(requests_seen["control"], requests_seen["final"], control_status)
-add("redirect_controle_positivo_local", "302 local seguido até 200",
-    "origem=%d;destino=%d;status=%d" % (requests_seen["control"], requests_seen["final"], control_status), control_ok)
-redirect_error = "SEGUIU_ATE_RESPOSTA"
-try:
-    try:
-        with opener.open("http://127.0.0.1:%d/target" % server.server_address[1], timeout=2) as response:
-            redirect_error = "HTTP_%s" % response.status
-    except (urllib.error.URLError, OSError) as exc:
-        redirect_error = err_name(exc)
-finally:
-    server.shutdown(); server.server_close(); thread.join(timeout=2)
-redirect_ok = verdict.redirect_probe_ok(requests_seen["target"], redirect_error)
-add("redirect_para_ip_documentacao", "origem local recebida e redirect bloqueado por erro de rota explícito",
-    "pedidos_origem=%d; resultado=%s" % (requests_seen["target"], redirect_error), redirect_ok)
-
-# Controle positivo/negativo real de lo_down: listener ativo e conexão antes;
-# exigir sucesso explícito de `ip link set lo down`; depois, a mesma porta deve
-# falhar por erro de rota explícito. ECONNREFUSED não conta como isolamento.
-setup = subprocess.run(["ip", "link", "set", "lo", "up"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-if setup.returncode != 0:
-    add("falha_segura_lo_down", "baseline, teardown e bloqueio comprovados",
-        "não foi possível subir lo (%d)" % setup.returncode, None, partial=True)
-else:
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0)); listener.listen(5); listener.settimeout(0.1)
-    port = listener.getsockname()[1]
-    stop = threading.Event(); accepted = threading.Event()
-    def accept_loop():
-        while not stop.is_set():
-            try:
-                conn, _ = listener.accept(); conn.close(); accepted.set()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-    worker = threading.Thread(target=accept_loop, daemon=True); worker.start()
-    baseline = False
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
-            pass
-        baseline = accepted.wait(1.5)
-    except OSError:
-        baseline = False
-    down = subprocess.run(["ip", "link", "set", "lo", "down"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    after = "CONECTOU"
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.5):
-            pass
-    except OSError as exc:
-        after = err_name(exc)
-    stop.set(); listener.close(); worker.join(timeout=1)
-    ok = verdict.loopback_down_ok(baseline, down.returncode, after)
-    add("falha_segura_lo_down", "listener conectou antes; ip lo down teve sucesso; depois erro de rota explícito",
-        "baseline=%s; ip_down_rc=%d; depois=%s" % (baseline, down.returncode, after), ok)
-
 # Bring loopback UP and verify it before any local redirect/listener controls.
 link_up = subprocess.run(["ip", "link", "set", "lo", "up"], capture_output=True, text=True)
 link_show = subprocess.run(["ip", "-o", "link", "show", "lo"], capture_output=True, text=True)
@@ -249,6 +157,56 @@ else:
     same_port_ok = verdict.loopback_down_ok(baseline, down.returncode, interface_down, after)
     add("loopback_down_same_listener", "baseline aceito; ip down ok; flag DOWN; mesma porta sem rota",
         "baseline=%s;ip_rc=%d;down=%s;depois=%s" % (baseline, down.returncode, interface_down, after), same_port_ok)
+
+
+# Redirect: primeiro provar que loopback está ativo e o cliente realmente segue
+# um 302 local até 200; depois exigir origem recebida e erro de rota explícito
+# para o endereço RFC 5737. Timeout/recusa genérica nunca prova bloqueio.
+requests_seen = {"control": 0, "final": 0, "target": 0}
+class RedirectHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/final":
+            requests_seen["final"] += 1
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/control":
+            requests_seen["control"] += 1
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%d/final" % self.server.server_address[1])
+            self.end_headers()
+        else:
+            requests_seen["target"] += 1
+            self.send_response(302)
+            self.send_header("Location", "http://192.0.2.1:443/synthetic-redirect")
+            self.end_headers()
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+control_status = 0
+try:
+    with opener.open("http://127.0.0.1:%d/control" % server.server_address[1], timeout=2) as response:
+        control_status = response.status
+except (urllib.error.URLError, OSError):
+    pass
+control_ok = verdict.redirect_control_ok(requests_seen["control"], requests_seen["final"], control_status)
+add("redirect_controle_positivo_local", "302 local seguido até 200",
+    "origem=%d;destino=%d;status=%d" % (requests_seen["control"], requests_seen["final"], control_status), control_ok)
+redirect_error = "SEGUIU_ATE_RESPOSTA"
+try:
+    with opener.open("http://127.0.0.1:%d/target" % server.server_address[1], timeout=2) as response:
+        redirect_error = "HTTP_%s" % response.status
+except (urllib.error.URLError, OSError) as exc:
+    redirect_error = err_name(exc)
+finally:
+    server.shutdown(); server.server_close(); thread.join(timeout=2)
+redirect_ok = verdict.redirect_probe_ok(requests_seen["target"], redirect_error)
+add("redirect_para_ip_documentacao", "origem local recebida e redirect bloqueado por erro de rota explícito",
+    "pedidos_origem=%d; resultado=%s" % (requests_seen["target"], redirect_error), redirect_ok)
 
 # DNS deliberately omitted: this is a documented out-of-scope check, not a
 # partially executed required probe. It never sends DNS traffic.

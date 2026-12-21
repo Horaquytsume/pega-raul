@@ -40,6 +40,7 @@ class IsolationVerdictTests(unittest.TestCase):
 
     def test_partial_never_maps_to_success(self):
         self.assertEqual(exit_code(["OK", "NÃO_TESTADO"]), 0)
+        self.assertEqual(exit_code(["OK", "UNKNOWN"]), 2)
         self.assertEqual(exit_code(["OK", "PARCIAL"]), 3)
         self.assertNotEqual(exit_code(["OK", "PARCIAL"]), 0)
         self.assertEqual(exit_code(["OK", "FALHA", "PARCIAL"]), 2)
