@@ -1,21 +1,35 @@
 """Same-origin authentication gateway for Pega Raul."""
 from gateway_support import *  # noqa: F401,F403
 from gateway_support import _validated_origin, _cookie_token, _peer_ip, _security_headers
+from urllib.parse import urlsplit
 
-def create_app(*, testing: bool = False, api_app=None, session_ttl_seconds: int = SESSION_TTL_SECONDS) -> FastAPI:
-    """Create production-secure app; testing=True is only for local test clients."""
+def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_app=None,
+               session_ttl_seconds: int = SESSION_TTL_SECONDS) -> FastAPI:
+    """Create secure production app; HTTP loopback requires the explicit synthetic test mode."""
     app = FastAPI(title="Pega Raul Web Gateway", docs_url=None, redoc_url=None,
                   openapi_url=None, debug=False)
     app.state.sessions = SessionStore(ttl=session_ttl_seconds)
     app.state.login_throttle = LoginThrottle()
     app.state.testing = bool(testing)
-    app.state.cookie_secure = not testing
+    app.state.local_tunnel_test = bool(local_tunnel_test)
+    app.state.cookie_secure = not testing and not local_tunnel_test
     app.state.api_app = api_app
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         application.state.password_slots = anyio.Semaphore(1)
-        application.state.app_origin = _validated_origin(os.getenv("APP_ORIGIN"))
+        if application.state.local_tunnel_test:
+            required_flags = (
+                os.getenv("PEGA_RAILWAY_EXPERIMENTAL"),
+                os.getenv("PEGA_SYNTHETIC_DATA_ONLY"),
+                os.getenv("PEGA_LOCAL_TUNNEL_TEST"),
+            )
+            if any(value != "enable-explicitly" for value in required_flags):
+                raise RuntimeError("Local HTTP tunnel mode requires all explicit synthetic-test flags")
+        application.state.app_origin = _validated_origin(
+            os.getenv("APP_ORIGIN"), allow_http_loopback=application.state.local_tunnel_test
+        )
+        application.state.local_tunnel_authority = urlsplit(application.state.app_origin).netloc.lower()
         application.state.password_hash = validate_password_hash(os.getenv("WEB_PASSWORD_HASH"))
         application.state.api_key = validate_api_key(os.getenv("API_KEY"))
         if application.state.api_app is None:
@@ -30,6 +44,11 @@ def create_app(*, testing: bool = False, api_app=None, session_ttl_seconds: int 
 
     @app.middleware("http")
     async def add_headers_and_check_origin(request: Request, call_next):
+        if request.app.state.local_tunnel_test:
+            hosts = request.headers.getlist("host")
+            expected_host = getattr(request.app.state, "local_tunnel_authority", None)
+            if not expected_host or len(hosts) != 1 or hosts[0].lower() != expected_host:
+                return _security_headers(JSONResponse({"detail": "Request rejected"}, status_code=421))
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origins = request.headers.getlist("origin")
             expected = getattr(request.app.state, "app_origin", None)
@@ -182,4 +201,8 @@ def _allowed_query(request: Request, route: str, method: str) -> dict[str, str] 
     return {} if not entries else None
 
 
-app = create_app()
+_LOCAL_TUNNEL_TEST_ENABLED = all(
+    os.getenv(name) == "enable-explicitly"
+    for name in ("PEGA_RAILWAY_EXPERIMENTAL", "PEGA_SYNTHETIC_DATA_ONLY", "PEGA_LOCAL_TUNNEL_TEST")
+)
+app = create_app(local_tunnel_test=_LOCAL_TUNNEL_TEST_ENABLED)
