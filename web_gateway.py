@@ -1,7 +1,46 @@
 """Same-origin authentication gateway for Pega Raul."""
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+from collections import deque
+from urllib.parse import urlsplit
+
 from gateway_support import *  # noqa: F401,F403
 from gateway_support import _validated_origin, _cookie_token, _peer_ip, _security_headers
-from urllib.parse import urlsplit
+
+
+class _GlobalProxyThrottle:
+    """Process-wide sliding-window cap for requests forwarded to the API."""
+
+    def __init__(self, limit: int = 60, window_seconds: int = 60) -> None:
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self._events: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def allow(self, now: float | None = None) -> tuple[bool, int]:
+        current = time.monotonic() if now is None else now
+        with self._lock:
+            cutoff = current - self.window_seconds
+            while self._events and self._events[0] <= cutoff:
+                self._events.popleft()
+            if len(self._events) >= self.limit:
+                retry_after = max(1, int(self._events[0] + self.window_seconds - current + 0.999))
+                return False, retry_after
+            self._events.append(current)
+            return True, 0
+
+
+def _api_rate_identity(request: Request, session_token: str) -> str:
+    """Opaque per-session key; never infer client identity from browser headers."""
+    digest = hmac.new(
+        request.app.state.rate_identity_secret,
+        session_token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return "gateway-session-" + digest
 
 def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_app=None,
                session_ttl_seconds: int = SESSION_TTL_SECONDS) -> FastAPI:
@@ -10,6 +49,10 @@ def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_ap
                   openapi_url=None, debug=False)
     app.state.sessions = SessionStore(ttl=session_ttl_seconds)
     app.state.login_throttle = LoginThrottle()
+    # API route limits need distinct authenticated callers even when the external
+    # network peer is a shared reverse proxy. Keep the app-wide cap global.
+    app.state.rate_identity_secret = secrets.token_bytes(32)
+    app.state.api_global_throttle = _GlobalProxyThrottle()
     app.state.testing = bool(testing)
     app.state.local_tunnel_test = bool(local_tunnel_test)
     app.state.cookie_secure = not testing and not local_tunnel_test
@@ -107,7 +150,8 @@ def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_ap
 
     @app.api_route("/web/api/{route:path}", methods=["GET", "POST"])
     async def proxy(request: Request, route: str):
-        if not authenticated(request):
+        session_token = _cookie_token(request)
+        if not request.app.state.sessions.valid(session_token):
             return JSONResponse({"detail": "Authentication required"}, status_code=401)
         method = request.method
         target_path = _allowed_backend_path(method, route)
@@ -122,6 +166,16 @@ def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_ap
             media_type = content_type.split(";", 1)[0].strip().lower()
             if media_type != expected_type:
                 return JSONResponse({"detail": "Invalid request"}, status_code=415)
+        # SlowAPI's 60/minute application limit used to be shared by all gateway
+        # callers because in-process requests all appeared as 127.0.0.1. Preserve
+        # that ceiling globally before reading request bodies, and use an opaque
+        # server-derived key for the API's narrower per-client analysis limits.
+        allowed, retry_after = request.app.state.api_global_throttle.allow()
+        if not allowed:
+            return JSONResponse(
+                {"detail": "Rate limit exceeded"}, status_code=429,
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            )
         try:
             body = await _read_bounded(request, MAX_PROXY_BODY if route == "analisar-print" else 256 * 1024) if method == "POST" else b""
         except _BodyTooLarge:
@@ -129,7 +183,8 @@ def create_app(*, testing: bool = False, local_tunnel_test: bool = False, api_ap
         headers = {"X-API-Key": request.app.state.api_key}
         if content_type:
             headers["Content-Type"] = content_type
-        transport = httpx.ASGITransport(app=request.app.state.api_app, client=("127.0.0.1", 0))
+        api_client = _api_rate_identity(request, session_token)
+        transport = httpx.ASGITransport(app=request.app.state.api_app, client=(api_client, 0))
         try:
             async with httpx.AsyncClient(transport=transport, base_url="http://pega-raul-internal", follow_redirects=False,
                                          timeout=30.0) as client:
