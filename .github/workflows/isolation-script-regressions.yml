@@ -31,6 +31,21 @@ jobs:
         run: bash -n scripts/verificar_isolamento.sh
       - name: Run offline verdict unit tests
         run: python -m unittest discover -s tests -p test_isolation_verdict.py -v
+      - name: Diagnose unprivileged namespace availability
+        shell: bash
+        run: |
+          set +e
+          unshare -n true 2>unshare-unprivileged.err
+          status=$?
+          set -e
+          if [[ "$status" -eq 0 ]]; then
+            echo "Unprivileged network namespace creation succeeded."
+          else
+            echo "Unprivileged unshare -n returned $status; the privileged synthetic probe follows."
+            cat unshare-unprivileged.err
+          fi
+      - name: Run namespace boundary regression controls
+        run: python scripts/test_netns_isolation.py
       - name: Run consolidated isolation checks (partial is failure)
         shell: bash
         run: |
