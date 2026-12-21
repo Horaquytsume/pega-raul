@@ -74,3 +74,33 @@ def test_blocked_worker_never_starts_network_or_process(monkeypatch):
     with pytest.raises(VisitBlocked):
         visit_site("http://127.0.0.1/should-not-be-requested")
     assert calls == []
+
+
+def test_visit_never_inspects_untrusted_task_payload():
+    touched = []
+
+    class OpaquePayload:
+        def __getattribute__(self, name):
+            touched.append(name)
+            raise AssertionError("worker inspected untrusted task data")
+
+        def __str__(self):
+            touched.append("__str__")
+            raise AssertionError("worker converted untrusted task data")
+
+        def __repr__(self):
+            touched.append("__repr__")
+            raise AssertionError("worker represented untrusted task data")
+
+        def __bool__(self):
+            touched.append("__bool__")
+            raise AssertionError("worker tested untrusted task data")
+
+        def __iter__(self):
+            touched.append("__iter__")
+            raise AssertionError("worker iterated untrusted task data")
+
+    with pytest.raises(VisitBlocked):
+        visit_site(OpaquePayload(), isolation_verified=True, egress_policy_verified=True)
+
+    assert touched == []
