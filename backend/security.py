@@ -21,6 +21,8 @@ MAX_REQUEST_BYTES = MAX_IMAGE_BYTES + 256 * 1024  # multipart framing and fields
 MAX_IMAGE_WIDTH = 12_000
 MAX_IMAGE_HEIGHT = 12_000
 MAX_IMAGE_PIXELS = 40_000_000
+# OCR can allocate several full-size image buffers; keep it single-flight per API process.
+MAX_CONCURRENT_OCR = 1
 DEFAULT_CORS_ORIGINS: tuple[str, ...] = ()
 _BLOCKED_SUFFIXES = (".localhost", ".localdomain", ".local", ".internal", ".lan", ".home", ".test", ".invalid", ".example", ".onion")
 
@@ -161,12 +163,31 @@ class SecurityMiddleware:
             await self._semaphore.acquire()
             acquired = True
 
-            headers = {name.lower(): value for name, value in scope.get("headers", [])}
-            try:
-                declared_size = int(headers.get(b"content-length", b"0"))
-            except ValueError:
+            raw_headers = scope.get("headers", [])
+            content_lengths = [value for name, value in raw_headers if name.lower() == b"content-length"]
+            transfer_encodings = [value for name, value in raw_headers if name.lower() == b"transfer-encoding"]
+            # Duplicate/conflicting framing headers can be interpreted differently by
+            # a proxy and the ASGI server. Reject ambiguous requests before app code.
+            if len(content_lengths) > 1 or len(transfer_encodings) > 1 or (content_lengths and transfer_encodings):
                 await self._respond(send, 400, "Invalid request")
                 return
+            if transfer_encodings and transfer_encodings[0].strip().lower() != b"chunked":
+                await self._respond(send, 400, "Invalid request")
+                return
+            if content_lengths:
+                raw_length = content_lengths[0]
+                if not raw_length or not raw_length.isdigit():
+                    await self._respond(send, 400, "Invalid request")
+                    return
+                normalized_length = raw_length.lstrip(b"0") or b"0"
+                # Bound integer conversion itself; very long decimal headers must not
+                # trigger Python's integer-string limit or consume excess CPU.
+                if len(normalized_length) > len(str(MAX_REQUEST_BYTES)):
+                    await self._respond(send, 413, "Request body too large")
+                    return
+                declared_size = int(normalized_length)
+            else:
+                declared_size = 0
             if declared_size > MAX_REQUEST_BYTES:
                 await self._respond(send, 413, "Request body too large")
                 return
