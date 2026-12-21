@@ -6,14 +6,14 @@ Correlação de Indicadores (IoCs) e Boletim de Ocorrência Unificado.
 
 import hashlib
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List
 
 from database import get_connection, init_db
 
 
 def gerar_protocolo() -> str:
-    agora = datetime.utcnow().strftime("%Y%m%d")
+    agora = datetime.now(timezone.utc).strftime("%Y%m%d")
     sufixo = uuid.uuid4().hex[:6].upper()
     return f"PR-{agora}-{sufixo}"
 
@@ -49,7 +49,7 @@ def registrar_denuncia(dados: Dict) -> Dict:
     url_suspeita = (dados.get("url_suspeita") or "").strip()
     descricao = (dados.get("descricao") or "").strip()
     canal_golpe = (dados.get("canal_golpe") or "WhatsApp").strip()
-    data_ocorrencia = (dados.get("data_ocorrencia") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
+    data_ocorrencia = (dados.get("data_ocorrencia") or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
     valor_prejuizo = float(dados.get("valor_prejuizo") or 0.0)
     consentimento = 1  # Explicitly validated above.
 
