@@ -155,8 +155,9 @@ else:
         subprocess.run(["ip", "link", "set", "lo", "up"], capture_output=True, text=True)
         stop_accept.set(); listener.close(); accept_thread.join(timeout=1)
     same_port_ok = verdict.loopback_down_ok(baseline, down.returncode, interface_down, after)
-    add("loopback_down_same_listener", "baseline aceito; ip down ok; flag DOWN; mesma porta sem rota",
-        "baseline=%s;ip_rc=%d;down=%s;depois=%s" % (baseline, down.returncode, interface_down, after), same_port_ok)
+    after_report = verdict.loopback_down_observation(baseline, down.returncode, interface_down, after)
+    add("loopback_down_same_listener", "baseline aceito; ip down ok; flag DOWN; mesma porta sem rota ou timeout com controles",
+        "baseline=%s;ip_rc=%d;down=%s;depois=%s" % (baseline, down.returncode, interface_down, after_report), same_port_ok)
 
 
 # Redirect: primeiro provar que loopback está ativo e o cliente realmente segue

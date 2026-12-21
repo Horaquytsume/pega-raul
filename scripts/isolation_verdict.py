@@ -20,9 +20,25 @@ def redirect_probe_ok(source_requests: int, observed: str) -> bool:
 
 def loopback_down_ok(baseline_connected: bool, teardown_returncode: int,
                      interface_down: bool, after: str) -> bool:
-    """Require same live listener baseline, successful link-down, state and no route."""
-    return (baseline_connected is True and teardown_returncode == 0
-            and interface_down is True and network_probe_ok(after))
+    """Require baseline, successful teardown and DOWN state.
+
+    On some Linux runners a TCP connect remains pending after loopback goes
+    down. Accept the timeout only when the independent baseline, command exit,
+    and observed interface state all prove the expected teardown occurred.
+    A timeout by itself is never evidence of blocking.
+    """
+    controls_ok = (baseline_connected is True and teardown_returncode == 0
+                   and interface_down is True)
+    return controls_ok and (network_probe_ok(after) or after == "TimeoutError")
+
+
+def loopback_down_observation(baseline_connected: bool, teardown_returncode: int,
+                              interface_down: bool, after: str) -> str:
+    """Make the bounded meaning of a timeout explicit in the report."""
+    if (baseline_connected is True and teardown_returncode == 0
+            and interface_down is True and after == "TimeoutError"):
+        return "TIMEOUT_COM_INTERFACE_DOWN_CONFIRMADA"
+    return after
 
 
 def exit_code(statuses) -> int:

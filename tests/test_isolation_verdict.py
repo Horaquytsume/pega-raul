@@ -2,6 +2,7 @@ import unittest
 
 from scripts.isolation_verdict import (
     exit_code,
+    loopback_down_observation,
     loopback_down_ok,
     network_probe_ok,
     redirect_control_ok,
@@ -37,6 +38,14 @@ class IsolationVerdictTests(unittest.TestCase):
         self.assertFalse(loopback_down_ok(True, 0, False, "ENETUNREACH"))
         self.assertFalse(loopback_down_ok(True, 0, True, "ECONNREFUSED"))
         self.assertFalse(loopback_down_ok(True, 0, True, "ETIMEDOUT"))
+        self.assertTrue(loopback_down_ok(True, 0, True, "TimeoutError"))
+        self.assertFalse(loopback_down_ok(False, 0, True, "TimeoutError"))
+        self.assertFalse(loopback_down_ok(True, 1, True, "TimeoutError"))
+        self.assertFalse(loopback_down_ok(True, 0, False, "TimeoutError"))
+        self.assertEqual(loopback_down_observation(True, 0, True, "TimeoutError"),
+                         "TIMEOUT_COM_INTERFACE_DOWN_CONFIRMADA")
+        self.assertEqual(loopback_down_observation(False, 0, True, "TimeoutError"),
+                         "TimeoutError")
 
     def test_partial_never_maps_to_success(self):
         self.assertEqual(exit_code(["OK", "NÃO_TESTADO"]), 0)
