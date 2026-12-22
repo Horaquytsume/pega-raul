@@ -102,7 +102,7 @@ def run_supervised(config:RuntimeConfig,*,env:Mapping[str,str]|None=None,process
 
 def main()->int:
     if os.environ.get('PEGA_RAILWAY_EXPERIMENTAL')!='enable-explicitly':
-        print('[SUPERVISOR] Experimento desativado; nenhum processo iniciado.',file=sys.stderr,flush=True); return 2
+        print('[SUPERVISOR] Experimento desativado intencionalmente; nenhum processo iniciado.',file=sys.stderr,flush=True); return 0
     try: config=validate_config()
     except ConfigError as exc: print(f'[SUPERVISOR] Configuração recusada: {exc}',file=sys.stderr,flush=True); return 2
     stopped=threading.Event(); old={}
