@@ -129,4 +129,4 @@ def test_main_disabled_by_default(monkeypatch,capsys):
     import railway_supervisor as s
     monkeypatch.delenv('PEGA_RAILWAY_EXPERIMENTAL',raising=False)
     monkeypatch.setattr(s,'validate_config',lambda:pytest.fail('config must not run'))
-    assert s.main()==2 and 'desativado' in capsys.readouterr().err
+    assert s.main()==0 and 'desativado' in capsys.readouterr().err
