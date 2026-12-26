@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -140,3 +141,8 @@ def endpoint_boletim(grupo_correlacao: str):
     if "erro" in boletim:
         raise HTTPException(status_code=404, detail=boletim["erro"])
     return boletim
+
+# Serve o frontend na mesma porta (quando a pasta frontend/ estiver presente)
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+if _FRONTEND_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")
