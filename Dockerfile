@@ -12,6 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
+COPY frontend/ ./frontend/
 RUN mkdir -p /app/data
 
 ENV DB_PATH=/app/data/analisador_links.db

@@ -2,7 +2,11 @@ services:
   - type: web
     name: pega-raul-api
     env: docker
-    plan: free
+    plan: starter
+    disk:
+      name: pega-raul-data
+      mountPath: /app/data
+      sizeGB: 1
     envVars:
       - key: DB_PATH
         value: /app/data/analisador_links.db
